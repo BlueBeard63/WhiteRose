@@ -70,6 +70,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdFingerprintRoot(args[1:], stdout, stderr)
 	case "update-root":
 		return cmdUpdateRoot(args[1:], stdout, stderr)
+	case "image-root":
+		return cmdImageRoot(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -95,6 +97,7 @@ commands:
   apps-root      ID...: install apps from the setup (as root, through pkexec)
   fingerprint-root on|off: fingerprint for sign-in, sudo and admin prompts (as root, through pkexec)
   update-root    DIR KEEP: install a downloaded WhiteRose update (as root, through pkexec)
+  image-root     write|ventoy-install: write an image to a USB drive (as root, through pkexec)
   project        FILE version | prerelease | repo | notes [VERSION] | changelog | check:
                  read project.yaml (the version, release notes, CHANGELOG.md)
 `)

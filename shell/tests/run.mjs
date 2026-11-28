@@ -48,6 +48,7 @@ const St = load("Strip.js", ["MAX_ICONS", "shown", "cell", "cellAt", "preview", 
 const Act2 = load("settings/modules/activities/Activities.js", ["rename", "remove", "newName", "add", "subtitle"]);
 const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays", "onDay", "dayLabel", "timeRange"]);
 const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
+const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -118,6 +119,22 @@ test("task manager formats counters, names apps, and filters/sorts rows", () => 
     assert.deepEqual(Tk.rows(apps, "33", "memory", false).map(a => a.id), ["loose"]);
     assert.deepEqual(Tk.rows(apps, "beta", "memory", true).map(a => a.id), ["com.b.Beta"]);
     assert.equal(Tk.rows(apps, "nothing", "memory", false).length, 0);
+});
+
+// ---- Disk imager -------------------------------------------------------
+test("disk imager formats sizes, rates, percent, eta and hashes", () => {
+    assert.equal(Im.size(32010928128), "32.0 GB");
+    assert.equal(Im.size(5900000000), "5.9 GB");
+    assert.equal(Im.size(16000000000), "16.0 GB");
+    assert.equal(Im.size(0), "0 B");
+    assert.equal(Im.rate(92000000), "92 MB/s");
+    assert.equal(Im.rate(0), "");
+    assert.equal(Im.percent(47, 100), 47);
+    assert.equal(Im.percent(120, 100), 100, "clamped");
+    assert.equal(Im.percent(5, 0), 0, "no total yet");
+    assert.equal(Im.eta(2800000000, 5900000000, 92000000), "about 34s left");
+    assert.equal(Im.eta(100, 100, 50), "", "already done");
+    assert.equal(Im.shortHash("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "e3b0c44298…1b7852b855");
 });
 
 // ---- Calc --------------------------------------------------------------

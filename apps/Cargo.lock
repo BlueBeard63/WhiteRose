@@ -1441,6 +1441,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "whiterose-imager"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "serde_json",
+ "whiterose-kit",
+]
+
+[[package]]
 name = "whiterose-kit"
 version = "0.1.0"
 dependencies = [
