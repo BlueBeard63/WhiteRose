@@ -2,14 +2,19 @@
 
 Every WhiteRose release, newest first. Written from `project.yaml` by `make changelog`; edit that, not this.
 
-## 0.4.0-alpha.4 · Calculator, Clocks and desktop polish (alpha) (2026-11-26)
+## 0.4.0-alpha.4 · Calculator, Clocks, Task manager and Disk imager (alpha) (2026-11-28)
 
-The fourth 0.4 alpha adds Calculator and Clocks, plus activity and clipboard fixes. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+The fourth 0.4 alpha brings all four new apps: Calculator, Clocks, Task manager and Disk imager, plus activity, clipboard and Notepad fixes. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
 
 ### Added
 
 - Calculator: standard and scientific modes, degrees or radians, editable expressions, live results and saved history with reuse and copy
 - Clocks: named timers, alarms with repeat days and snooze, a stopwatch with laps, and world clocks with city or timezone search. Timers and alarms keep going with the app closed, with sound and critical notifications
+- Task manager: your apps grouped with their processes, with CPU, memory and disk use for each. Search by app, process or PID, sort the columns, and pause updates to read them
+- Disk imager: write an ISO or IMG to a USB drive, then read it back to check it matches. Only removable drives are offered, never your system disk, and writing asks for your password
+- Task manager's Performance view: a minute of history for each CPU core, memory, disks, network interfaces and graphics (where the driver reports it)
+- End an app, or force-end one that won't respond, each with its own confirmation. Task manager's Memory protection shows which apps are protected or at risk, and edits the same settings as Settings › Apps › Memory
+- Ventoy in Disk imager: set a stick up once, then add and remove ISOs on it and pick one at boot, without erasing it again
 - Choose each alarm's chime or your own audio, volume, snooze length, ring duration and gradual volume, with a preview. Set defaults for new alarms without changing existing ones
 - The idle island shows the next timer, stopwatch or alarm on the active monitor. Click its readout to open Clocks on the right view
 - Launcher calculations now understand more scientific functions, inverse trigonometry and factorial, using the same safe engine as Calculator
@@ -26,7 +31,9 @@ The fourth 0.4 alpha adds Calculator and Clocks, plus activity and clipboard fix
 
 With 0.3.0 or an earlier 0.4 alpha and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Your settings carry over.
 
-Not in this alpha yet: the task manager and disk imager.
+Disk imager refuses a drive that's mounted, so unmount it in Files first (don't eject it, or it disappears from the list). Setting up Ventoy downloads it the first time (about 20 MB), so it needs an internet connection. A drive that matches its image after writing still only boots if the image itself is bootable.
+
+Task manager can't yet tell how much network or graphics each app uses; it shows those as unavailable rather than guessing.
 
 Contributors: @BlueBeard63
 
