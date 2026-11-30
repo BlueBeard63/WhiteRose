@@ -41,6 +41,9 @@ type Options struct {
 	// Start as on a new install: the first-run app setup is offered
 	// (Settings opens on Apps). Otherwise it counts as done.
 	FirstRun bool
+	// Extra environment for the session (daemon and compositor), e.g. a test
+	// fixture that points a subsystem at made-up files. Overrides the defaults.
+	Env map[string]string
 }
 
 // Session is one isolated WhiteRose session for a test.
@@ -186,7 +189,11 @@ func Start(t testing.TB, o Options) *Session {
 		// The daemon's search indexer: this checkout's Files, never an
 		// installed one on PATH.
 		"WHITEROSE_FILES="+s.binary("WR_UITEST_FILES", "apps/target/debug/whiterose-files"),
+		"WHITEROSE_CLOCKS="+s.binary("WR_UITEST_CLOCKS", "apps/target/debug/whiterose-clocks"),
 	)
+	for k, v := range o.Env {
+		s.cmd.Env = append(s.cmd.Env, k+"="+v)
+	}
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	s.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := s.cmd.Start(); err != nil {
@@ -343,6 +350,11 @@ func (s *Session) Spawn(command string) {
 	s.send(map[string]any{"cmd": "spawn", "command": command})
 }
 
+// Launch runs an app with literal arguments (including paths containing spaces).
+func (s *Session) Launch(appID string, argv ...string) {
+	s.send(map[string]any{"cmd": "launch", "app_id": appID, "argv": argv})
+}
+
 // windowAt is the screen position of the window titled `title`.
 func (s *Session) window(title string) (windowInfo, bool) {
 	s.mu.Lock()
@@ -395,6 +407,20 @@ func (s *Session) WindowGeometry(title string) ([4]int, bool) {
 func (s *Session) HasWindow(title string) bool {
 	_, ok := s.window(title)
 	return ok
+}
+
+// AppWindowCount counts all of an app's windows, including hidden workspaces.
+// Useful for checking that opening another file reuses the existing window.
+func (s *Session) AppWindowCount(appID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, w := range s.windows {
+		if w.AppID != nil && *w.AppID == appID {
+			count++
+		}
+	}
+	return count
 }
 
 // layer is where the layer surface named `namespace` (the bar:

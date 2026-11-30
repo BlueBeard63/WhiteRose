@@ -13,7 +13,9 @@ function load(file, names, deps = {}) {
     const src = readFileSync(join(here, "..", file), "utf8").replace(/^\.pragma library\s*$/m, "").replace(/^\.import .*$/gm, "");
     return new Function(...Object.keys(deps), `${src}\nreturn { ${names.join(", ")} };`)(...Object.values(deps));
 }
-const Calc = load("Calc.js", ["evaluate"]);
+const Calc = load("Calc.js", ["evaluate", "calculate"]);
+const CalcInput = load("../apps/calculator/qml/Input.js", ["operandRange", "transform", "keys"]);
+const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle"]);
 const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
 const DragData = load("DragData.js", ["fileUri", "forFiles", "forEntry"]);
 const QS = load("QuickSettings.js", ["uptime", "duration", "batteryLine", "nightLightUntil", "nextProfile", "profileName", "initials", "displayName"]);
@@ -45,11 +47,95 @@ const G = load("Gestures.js", ["DEFAULT", "KINDS", "bindings", "actionOf", "set"
 const St = load("Strip.js", ["MAX_ICONS", "shown", "cell", "cellAt", "preview", "caption"]);
 const Act2 = load("settings/modules/activities/Activities.js", ["rename", "remove", "newName", "add", "subtitle"]);
 const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays", "onDay", "dayLabel", "timeRange"]);
+const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
+const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
+
+// ---- Calc --------------------------------------------------------------
+test("clock formatting keeps boundaries, hundredths and half-hour zones", () => {
+    assert.equal(Clocks.duration(1), "00:01");
+    assert.equal(Clocks.duration(60000), "01:00");
+    assert.equal(Clocks.duration(3600000), "01:00:00");
+    assert.equal(Clocks.duration(12345, true), "00:00:12.34");
+    assert.equal(Clocks.remaining({running:true,deadline:1000},2000), 0);
+    assert.equal(Clocks.remaining({running:false,remaining:1234},9999), 1234);
+    assert.equal(Clocks.elapsed({running:true,elapsed:1000,started:2000},5000), 4000);
+    assert.equal(Clocks.repeat([0,4]), "Mon, Fri");
+    assert.equal(Clocks.repeat([]), "Once");
+    assert.equal(Clocks.offset(19800), "5 h 30 min ahead");
+    assert.equal(Clocks.offset(-3600), "1 hour behind");
+    const now = Date.UTC(2026,10,26,15,26);
+    assert.equal(Clocks.zoneTime(now,9*3600), "00:26");
+    assert.equal(Clocks.zoneDate(now,9*3600), "Fri 27 Nov");
+});
+test("idle clocks prioritise alerts then earliest timer, stopwatch and alarm", () => {
+    const state = { timers:[], alarms:[], alerts:[], stopwatch:{running:false} };
+    assert.equal(Clocks.idle(state,0), null);
+    state.alarms.push({id:"a",enabled:true,next:60000,hour:7,minute:30});
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+    state.stopwatch = {running:true,started:0,elapsed:0};
+    assert.equal(Clocks.idle(state,5000).view, "stopwatch");
+    state.timers = [{name:"Later",running:true,deadline:20000},{name:"Soon",running:true,deadline:10000}];
+    assert.equal(Clocks.idle(state,0).label, "Soon");
+    assert.equal(Clocks.idle(state,0).extra, "+1");
+    state.alerts = [{kind:"alarm",name:"Wake-up"}];
+    assert.equal(Clocks.idle(state,0).alert, true);
+    state.alerts[0].silenced = true;
+    assert.equal(Clocks.idle(state,0).value, "Silent");
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+    state.alerts = []; state.timers = [];
+    state.stopwatch.running = false;
+    state.alarms[0].enabled = false; state.alarms[0].snooze = 300000;
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+});
+
+// ---- Task manager ------------------------------------------------------
+test("task manager formats counters, names apps, and filters/sorts rows", () => {
+    assert.equal(Tk.size(null), "Unavailable");
+    assert.equal(Tk.size(0), "0 B");
+    assert.equal(Tk.size(1536), "1.5 KiB");
+    assert.equal(Tk.size(1048576), "1.0 MiB");
+    assert.equal(Tk.rate(undefined), "Unavailable");
+    assert.equal(Tk.rate(2048), "2.0 KiB/s");
+    assert.equal(Tk.percent(null), "Unavailable");
+    assert.equal(Tk.percent(12.34), "12.3%");
+    assert.equal(Tk.name("com.example.Demo"), "Demo");
+    assert.equal(Tk.name("whiterose-tasks"), "tasks");
+    assert.equal(Tk.name(""), "Unknown app");
+    const apps = [
+        { id: "com.a.Alpha", unit: "app-whiterose-com.a.Alpha-1-0.scope", memory: 100, cpu: 5, processes: [{ name: "alpha", pid: 11 }] },
+        { id: "com.b.Beta", unit: "app-whiterose-com.b.Beta-2-0.scope", memory: 300, cpu: 1, processes: [{ name: "beta", pid: 22 }] },
+        { id: "loose", unit: "pid:33", memory: 50, cpu: null, processes: [{ name: "loose", pid: 33 }] },
+    ];
+    // onlyApps hides out-of-scope processes; memory sorts descending.
+    assert.deepEqual(Tk.rows(apps, "", "memory", true).map(a => a.id), ["com.b.Beta", "com.a.Alpha"]);
+    assert.deepEqual(Tk.rows(apps, "", "cpu", true).map(a => a.id), ["com.a.Alpha", "com.b.Beta"]);
+    assert.deepEqual(Tk.rows(apps, "", "name", true).map(a => a.id), ["com.a.Alpha", "com.b.Beta"]);
+    // All processes include loose ones; search matches ids, process names and PIDs.
+    assert.deepEqual(Tk.rows(apps, "33", "memory", false).map(a => a.id), ["loose"]);
+    assert.deepEqual(Tk.rows(apps, "beta", "memory", true).map(a => a.id), ["com.b.Beta"]);
+    assert.equal(Tk.rows(apps, "nothing", "memory", false).length, 0);
+});
+
+// ---- Disk imager -------------------------------------------------------
+test("disk imager formats sizes, rates, percent, eta and hashes", () => {
+    assert.equal(Im.size(32010928128), "32.0 GB");
+    assert.equal(Im.size(5900000000), "5.9 GB");
+    assert.equal(Im.size(16000000000), "16.0 GB");
+    assert.equal(Im.size(0), "0 B");
+    assert.equal(Im.rate(92000000), "92 MB/s");
+    assert.equal(Im.rate(0), "");
+    assert.equal(Im.percent(47, 100), 47);
+    assert.equal(Im.percent(120, 100), 100, "clamped");
+    assert.equal(Im.percent(5, 0), 0, "no total yet");
+    assert.equal(Im.eta(2800000000, 5900000000, 92000000), "about 34s left");
+    assert.equal(Im.eta(100, 100, 50), "", "already done");
+    assert.equal(Im.shortHash("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "e3b0c44298…1b7852b855");
+});
 
 // ---- Calc --------------------------------------------------------------
 test("arithmetic and precedence", () => {
@@ -81,6 +167,56 @@ test("floating point noise is trimmed", () => {
 test("not calculations", () => {
     for (const s of ["", "firefox", "12", "  42 ", "1/0", "2+", "(2+3", "2+3)", "alert(1)", "2+foo", "process.exit()", "sqrt"])
         assert.equal(Calc.evaluate(s), null, JSON.stringify(s));
+});
+
+// ---- Search ------------------------------------------------------------
+test("scientific functions and angle modes share the calculator engine", () => {
+    assert.equal(Calc.calculate("sin(30)+2^3", { angle: "deg" }).result, "8.5");
+    assert.equal(Calc.calculate("asin(0.5)", { angle: "deg" }).result, "30");
+    assert.equal(Calc.evaluate("sin(pi/2)"), "1");
+    assert.equal(Calc.evaluate("acos(1)"), "0");
+    assert.equal(Calc.evaluate("sin(1e-20)"), "1e-20");
+    assert.equal(Calc.evaluate("log2(8)+log10(100)"), "5");
+    assert.equal(Calc.evaluate("cbrt(-27)"), "-3");
+    assert.equal(Calc.evaluate("exp(ln(2))"), "2");
+    assert.equal(Calc.evaluate("sinh(0)+cosh(0)+tanh(0)"), "1");
+    assert.equal(Calc.evaluate("asinh(0)+acosh(1)+atanh(0)"), "0");
+    assert.equal(Calc.evaluate("5!"), "120");
+    assert.equal(Calc.evaluate("fact(0)"), "1");
+    assert.equal(Calc.evaluate("2^3!"), "64");
+    assert.equal(Calc.evaluate("-3!"), "-6");
+    assert.equal(Calc.evaluate("percent(25)*80"), "20");
+    assert.equal(Calc.evaluate("π*2"), Calc.evaluate("tau"));
+    assert.equal(Calc.calculate("42").result, "42", "app accepts bare numbers");
+    assert.equal(Calc.evaluate("42"), null, "launcher still hides bare numbers");
+});
+test("calculator rejects malformed syntax, domain errors and executable input", () => {
+    for (const input of ["1 2+", "2pi", "2(3)", "sqrt 16", "sin()", "1..2", "constructor(1)", "toString(1)",
+        "1/0", "2%0", "sqrt(-1)", "ln(-1)", "asin(2)", "(-1)!", "1.5!", "171!", "exp(10000)",
+        "1e999", "Math.sin(1)", "alert(1)", "globalThis", "x=1", "1;2"]) {
+        assert.equal(Calc.calculate(input).ok, false, input);
+    }
+    assert.equal(Calc.calculate("tan(90)", { angle: "deg" }).ok, false);
+    assert.equal(Calc.calculate("(".repeat(100) + "1" + ")".repeat(100)).ok, false);
+    assert.equal(Calc.calculate("1+".repeat(3000) + "1").ok, false);
+    assert.equal(Calc.calculate("1+".repeat(700) + "1").ok, false);
+    assert.equal(Calc.calculate("-0").result, "0");
+    assert.equal(Calc.calculate("1e-20").result, "1e-20");
+});
+test("calculator operand buttons respect selection, parentheses and exponents", () => {
+    const edit = (text, op) => CalcInput.transform(text, text.length, 0, 0, op).text;
+    assert.equal(edit("12+3", "square"), "12+(3)^2");
+    assert.equal(edit("12+-3", "square"), "12+(-3)^2");
+    assert.equal(edit("2*1e-3", "negate"), "2*-(1e-3)");
+    assert.equal(edit("2+sin(30)", "reciprocal"), "2+1/(sin(30))");
+    assert.equal(edit("(2+3)", "sqrt"), "sqrt((2+3))");
+    assert.equal(edit("25", "percent"), "percent(25)");
+    assert.equal(edit("2+3", "clear"), "2+");
+    assert.equal(edit("12+(3)^2", "clear"), "12+");
+    assert.equal(edit("12+3^-2", "clear"), "12+");
+    assert.equal(CalcInput.transform("12+3", 4, 0, 2, "sqrt").text, "sqrt(12)+3");
+    assert.equal(CalcInput.keys(false).length, 24);
+    assert.equal(CalcInput.keys(true).length, 36);
 });
 
 // ---- Search ------------------------------------------------------------
@@ -1234,6 +1370,9 @@ test("UI text follows the copy rules", () => {
         readFileSync(file, "utf8").split("\n").forEach((line, i) => {
             if (/^\s*(\/\/|\*|import )/.test(line)) return;
             for (const [, text] of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+                // Factorial notation and parser operator alphabets are maths,
+                // not enthusiastic prose.
+                if (["n!", ")!", "+-*/%^()!"].includes(text)) continue;
                 for (const [re, what] of rules) {
                     if (re.test(text)) problems.push(`${file.replace(join(here, "..", ".."), "")}:${i + 1} has ${what}: ${text}`);
                 }

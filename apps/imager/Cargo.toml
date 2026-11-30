@@ -1,0 +1,15 @@
+[package]
+name = "whiterose-imager"
+description = "WhiteRose Disk imager: write ISO/IMG to USB drives and manage Ventoy."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+whiterose-kit = { path = "../kit" }
+cxx.workspace = true
+cxx-qt.workspace = true
+cxx-qt-lib.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+cxx-qt-build.workspace = true

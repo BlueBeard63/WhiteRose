@@ -54,6 +54,10 @@ Singleton {
     property var islandCovered: []
     // Screens with a fullscreen window (the bar isn't drawn there).
     property var fullscreen: []
+    // The screen a view should open on (the focused window's, else the
+    // pointer's): with several monitors it opens on the one in use, and only
+    // that island takes the keyboard. "" (the first/only screen) when unknown.
+    property string activeScreen: ""
 
     // Connected monitors, built-in first: { id, strong, connector, make, model,
     // builtin, physical_mm, modes: [{ width, height, refresh (mHz), preferred }],
@@ -99,6 +103,9 @@ Singleton {
     function goToActivity(id) { send({ cmd: "activity", id: id }) }
     function newActivity() { send({ cmd: "new_activity" }) }
     function closeActivityPicker() { send({ cmd: "close_activity_picker" }) }
+    // Rename or delete an activity from the picker (its pencil or trash).
+    function startActivityRename(id) { send({ cmd: "start_activity_rename", id: id }) }
+    function deleteActivity(id) { send({ cmd: "delete_activity", id: id }) }
     function windowActivity(id, activity) { send({ cmd: "window_activity", id: id, activity: activity }) }
     // Window `id` to workspace `n`, wherever it is (the workspace strip).
     function moveWindow(id, n) { send({ cmd: "move_window", id: id, n: n }) }
@@ -209,6 +216,7 @@ Singleton {
         case "island":
             root.islandCovered = Array.isArray(msg.covered) ? msg.covered : [];
             root.fullscreen = Array.isArray(msg.fullscreen) ? msg.fullscreen : [];
+            root.activeScreen = msg.active ?? "";
             break;
         case "lock":
             // A restarted shell finds the session still locked: lock again.

@@ -14,9 +14,41 @@
 
 name: WhiteRose
 repo: BlueBeard63/WhiteRose
-version: 0.4.0-alpha.3
+version: 0.4.0-alpha.4
 
 releases:
+  - version: 0.4.0-alpha.4
+    date: 2026-11-28
+    title: Calculator, Clocks, Task manager and Disk imager (alpha)
+    summary: >-
+      The fourth 0.4 alpha brings all four new apps: Calculator, Clocks, Task manager and Disk imager, plus activity, clipboard and Notepad fixes. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+    added:
+      - "Calculator: standard and scientific modes, degrees or radians, editable expressions, live results and saved history with reuse and copy"
+      - "Clocks: named timers, alarms with repeat days and snooze, a stopwatch with laps, and world clocks with city or timezone search. Timers and alarms keep going with the app closed, with sound and critical notifications"
+      - "Task manager: your apps grouped with their processes, with CPU, memory and disk use for each. Search by app, process or PID, sort the columns, and pause updates to read them"
+      - "Disk imager: write an ISO or IMG to a USB drive, then read it back to check it matches. Only removable drives are offered, never your system disk, and writing asks for your password"
+      - "Task manager's Performance view: a minute of history for each CPU core, memory, disks, network interfaces and graphics (where the driver reports it)"
+      - "End an app, or force-end one that won't respond, each with its own confirmation. Task manager's Memory protection shows which apps are protected or at risk, and edits the same settings as Settings › Apps › Memory"
+      - "Ventoy in Disk imager: set a stick up once, then add and remove ISOs on it and pick one at boot, without erasing it again"
+      - "Choose each alarm's chime or your own audio, volume, snooze length, ring duration and gradual volume, with a preview. Set defaults for new alarms without changing existing ones"
+      - "The idle island shows the next timer, stopwatch or alarm on the active monitor. Click its readout to open Clocks on the right view"
+      - "Launcher calculations now understand more scientific functions, inverse trigonometry and factorial, using the same safe engine as Calculator"
+      - "Rename or delete an activity from the SUPER+SHIFT+A picker: hover a card for its pencil and trash. The first activity stays, and deleting one brings its windows to the current activity"
+      - "Settings › Privacy sets how many clipboard copies to keep (10 to 200)"
+    fixed:
+      - "After copying from some apps, Ctrl+V pasted nothing until you opened the clipboard (SUPER+V) and picked the copy. The desktop now holds onto each copy, so Ctrl+V pastes the newest one straight away, even once the app that made it has closed"
+      - "Copying could briefly stutter the desktop once the clipboard held a lot: the history is now written in the background, off the path that handles your copy"
+      - "With more than one monitor, opening the note (SUPER+SHIFT+N), the agenda (SUPER+A) or the launcher could flash open and close at once, as each screen's island fought over the keyboard. Island views now open on the screen in use — the focused window's, else the one under the pointer — and only that island takes the keyboard"
+      - "Opening a file in Notepad now adds it to the existing window instead of opening another window with all the previous tabs. Reopening a file selects its tab without losing unsaved edits"
+      - "Notepad no longer marks untouched documents as modified. Undoing back to the saved text clears the unsaved marker, and a blank new tab says New document instead of Not saved yet"
+    notes: |
+      With 0.3.0 or an earlier 0.4 alpha and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Your settings carry over.
+
+      Disk imager refuses a drive that's mounted, so unmount it in Files first (don't eject it, or it disappears from the list). Setting up Ventoy downloads it the first time (about 20 MB), so it needs an internet connection. A drive that matches its image after writing still only boots if the image itself is bootable.
+
+      Task manager can't yet tell how much network or graphics each app uses; it shows those as unavailable rather than guessing.
+    contributors: [BlueBeard63]
+
   - version: 0.4.0-alpha.3
     date: 2026-11-17
     title: Glass and quieter hidden apps (alpha)
