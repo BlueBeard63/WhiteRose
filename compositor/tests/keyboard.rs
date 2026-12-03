@@ -5,7 +5,58 @@ mod common;
 
 use common::*;
 use smithay::{backend::input::KeyState, input::keyboard::Keycode};
+use wayland_client::{
+    protocol::wl_keyboard::{self, WlKeyboard},
+    Connection, Dispatch, QueueHandle, WEnum,
+};
 use whiterose_wm::WhiteRose;
+
+impl Dispatch<WlKeyboard, ()> for App {
+    fn event(app: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_keyboard::Event::Key { key, state, .. } => {
+                app.keyboard_keys.push((key, state == WEnum::Value(wl_keyboard::KeyState::Pressed)));
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => app.keyboard_mods.push(mods_depressed),
+            wl_keyboard::Event::Enter { keys, .. } => {
+                app.keyboard_enter_keys = keys.as_chunks::<4>().0.iter().map(|k| u32::from_ne_bytes(*k)).collect();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn super_tap_forwards_release_before_focus_changes_and_typing_still_works() {
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let _keyboard = c.seat.get_keyboard(&c.queue.handle(), ());
+        c.open_window();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            key(s, SUPER, true);
+            key(s, SUPER, false);
+            assert!(!s.seat.get_keyboard().unwrap().modifier_state().logo);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(c.app.keyboard_keys.ends_with(&[(125, true), (125, false)]), "{:?}", c.app.keyboard_keys);
+        assert_eq!(c.app.keyboard_mods.last(), Some(&0), "SUPER released on the client too");
+        // A later focus enter must not contain the released modifier.
+        ask.run(|s| {
+            let w = s.focused_window();
+            s.focus_window(None);
+            s.focus_window(w);
+            key(s, 30 + 8, true);
+            key(s, 30 + 8, false);
+            chord(s, SUPER, KEY_2);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(!c.app.keyboard_enter_keys.contains(&125));
+        assert!(c.app.keyboard_keys.windows(2).any(|p| p == [(30, true), (30, false)]));
+        ask.run(|s| assert_eq!(s.workspaces.active(), 1, "shortcuts still work after a tap"));
+    });
+}
 
 // evdev codes + 8.
 const SUPER: u32 = 125 + 8;

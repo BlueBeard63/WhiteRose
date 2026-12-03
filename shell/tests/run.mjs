@@ -49,11 +49,26 @@ const Act2 = load("settings/modules/activities/Activities.js", ["rename", "remov
 const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays", "onDay", "dayLabel", "timeRange"]);
 const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
 const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
+const DriveRequests = load("../apps/files/qml/DriveRequests.js", ["finish", "canOpen"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
+
+test("drive mount completion only navigates its requesting pane", () => {
+    const pane = { path: "/home/me" };
+    const pending = { 42: { pane, path: pane.path } };
+    assert.equal(DriveRequests.finish({}, { id: 42 }).request, null, "another window stays put");
+    const done = DriveRequests.finish(pending, { id: 42 });
+    assert.equal(done.request.pane, pane, "keeps the original pane, not the now-active tab");
+    assert.deepEqual(done.pending, {});
+    assert.equal(DriveRequests.canOpen(done.request), true);
+    pane.path = "/home/me/Documents";
+    assert.equal(DriveRequests.canOpen(done.request), false, "navigation while mounting cancels opening");
+    assert.equal(DriveRequests.canOpen({ pane: null, path: "/home/me" }), false, "closed pane");
+    assert.equal(DriveRequests.finish(done.pending, { id: 42 }).request, null, "duplicate completion");
+});
 
 // ---- Calc --------------------------------------------------------------
 test("clock formatting keeps boundaries, hundredths and half-hour zones", () => {

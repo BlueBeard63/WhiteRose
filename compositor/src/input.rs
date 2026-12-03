@@ -130,7 +130,10 @@ impl WhiteRose {
         let from = pointer.current_location();
         // The overview takes the pointer, except over the shell's layers
         // (the bar, its search).
-        if self.overview_active() && !self.is_locked() && self.top_layer_at(pos).is_none() {
+        if self.overview_active()
+            && !self.is_locked()
+            && (self.overview.dragging.is_some() || self.top_layer_at(pos).is_none())
+        {
             pointer.motion(self, None, &MotionEvent { location: pos, serial, time });
             pointer.frame(self);
             self.overview_pointer(pos);
@@ -192,7 +195,10 @@ impl WhiteRose {
         }
 
         let at = pointer.current_location();
-        if self.overview_active() && !self.is_locked() && (self.top_layer_at(at).is_none() || pointer.is_grabbed()) {
+        if self.overview_active()
+            && !self.is_locked()
+            && (self.overview.pressed.is_some() || self.top_layer_at(at).is_none() || pointer.is_grabbed())
+        {
             const BTN_LEFT: u32 = 0x110;
             if button == BTN_LEFT {
                 self.overview_button(button_state == ButtonState::Pressed);
@@ -286,6 +292,7 @@ impl WhiteRose {
         self.activity();
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let mut tap_action = None;
 
         let action =
             keyboard.input::<Option<Action>, _>(self, keycode, key_state, serial, time, |state, mods, handle| {
@@ -342,15 +349,18 @@ impl WhiteRose {
                 // `overview.superTap` says so).
                 if is_logo_key(sym) {
                     if pressed {
-                        state.logo_tap_pending = true;
+                        state.logo_tap_pending = !mods.ctrl && !mods.alt && !mods.shift;
                     } else if std::mem::take(&mut state.logo_tap_pending) {
                         if state.overview_super_tap && state.overview_style != "off" {
-                            return FilterResult::Intercept(Some(Action::Overview(None)));
-                        }
-                        if let Some(action) = state.bindings.logo_tap().cloned() {
-                            return FilterResult::Intercept(Some(action));
+                            tap_action = Some(Action::Overview(None));
+                        } else {
+                            tap_action = state.bindings.logo_tap().cloned();
                         }
                     }
+                    // The press reached the client: its release and cleared
+                    // modifiers must reach it too, BEFORE the launcher takes
+                    // focus. Intercepting the release leaves SUPER stuck in
+                    // clients (and in Smithay's forwarded pressed-key set).
                     return FilterResult::Forward;
                 }
 
@@ -392,7 +402,7 @@ impl WhiteRose {
                 FilterResult::Forward
             });
 
-        if let Some(Some(action)) = action {
+        if let Some(action) = action.flatten().or(tap_action) {
             tracing::debug!(?action, "shortcut");
             self.run_action(action);
         }

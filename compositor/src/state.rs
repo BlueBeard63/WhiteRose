@@ -192,6 +192,8 @@ pub struct WhiteRose {
     /// 125%, 150%, ... instead of rounding up to 200% and being scaled down.
     pub fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
+    /// Clipboard helpers such as wl-copy have no focused application window.
+    pub data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     /// Touchpad pinch, swipe and hold gestures for apps (a browser's pinch
     /// to zoom).
     pub pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
@@ -222,6 +224,8 @@ impl WhiteRose {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(&dh, None, |_| true);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let fractional_scale_state = smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
@@ -366,6 +370,7 @@ impl WhiteRose {
             session_lock_state,
             fractional_scale_state,
             viewporter_state,
+            data_control_state,
             pointer_gestures_state,
             lock: Default::default(),
             restarts: Default::default(),
@@ -539,12 +544,13 @@ impl WhiteRose {
     /// fullscreen, else the one it overlaps most, else (it hasn't drawn yet)
     /// the one its corner is on, else the first.
     pub fn output_of(&self, w: &Window) -> Option<smithay::output::Output> {
-        // A tiled window is on its tiles' output.
-        if let Some(s) = self.tile_set_of(w) {
-            return Some(s.output.clone());
-        }
         if let Some((_, o)) = self.filling.iter().find(|(f, o)| f == w && self.space.output_geometry(o).is_some()) {
             return Some(o.clone());
+        }
+        // A maximized/fullscreen tile may have been moved to another
+        // output without leaving its original tree yet.
+        if let Some(s) = self.tile_set_of(w).filter(|s| self.space.output_geometry(&s.output).is_some()) {
+            return Some(s.output.clone());
         }
         let geo = self.space.element_geometry(w);
         let area = |o: &smithay::output::Output| {

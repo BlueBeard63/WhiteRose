@@ -2,7 +2,8 @@
 <qresource prefix="/qt/qml/WhiteRose/Files">
     <file>qml/Format.js</file>
     <file>qml/Tabs.js</file>
-    <file>qml/Drops.js</file>
+        <file>qml/Drops.js</file>
+        <file>qml/DriveRequests.js</file>
     <file>qml/Layout.js</file>
     <file>qml/Reorder.js</file>
     <file>qml/Arrange.js</file>

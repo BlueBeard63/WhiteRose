@@ -24,6 +24,7 @@ import "Tabs.js" as Tabs
 import "Drops.js" as Drops
 import "FilesKeys.js" as FilesKeys
 import "FilesActions.js" as Actions
+import "DriveRequests.js" as DriveRequests
 
 AppWindow {
     id: win
@@ -405,7 +406,7 @@ AppWindow {
         onChosen: p => { win.current?.go(p); win.current?.focusView() }
         onDropped: (paths, dest) => win.drop(paths, dest)
         onTagMenu: (name, x, y) => { tagMenu.tag = name; tagMenu.openAt(x, y) }
-        onMountDrive: device => { win.info = "Opening the drive…"; Ops.mount(device) }
+        onMountDrive: device => win.driveAction(device, true)
         // A saved server: connect with its saved password; the dialog if
         // it needs anything more.
         onOpenServer: server => {
@@ -418,7 +419,7 @@ AppWindow {
         onAddCloud: win.addCloud()
         onShelfClicked: win.info = shelfBar.items.length === 0 ? "Drop files on the shelf (or Ctrl+Shift+S) to gather them" : ""
         onServerMenu: (server, x, y) => { serverMenu.server = server; serverMenu.openAt(x, y) }
-        onEjectDrive: device => { win.info = "Ejecting…"; Ops.eject(device) }
+        onEjectDrive: device => win.driveAction(device, false)
         Menu {
             id: serverMenu
             property var server: ({ name: "", uri: "", path: "", saved: false })
@@ -1253,14 +1254,35 @@ AppWindow {
     onNoticeChanged: if (win.notice !== "") Fs.log("warn", win.notice)
 
     // ---- drives: mounted (then opened) and ejected ----------------------------------------
+    property var driveRequests: ({})
+    function driveAction(device, mount) {
+        const pane = win.current;
+        const id = mount ? Ops.mount(device) : Ops.eject(device);
+        const pending = Object.assign({}, driveRequests);
+        pending[id] = { pane: pane, path: pane?.path ?? "" };
+        driveRequests = pending;
+        win.info = mount ? "Opening the drive…" : "Ejecting…";
+    }
     Connections {
         target: Ops
         function onDriveDone(result) {
             const r = JSON.parse(result);
             sidebar.refresh();
+            const done = DriveRequests.finish(win.driveRequests, r);
+            win.driveRequests = done.pending;
+            // Ops is shared by every Files window. A completion is not a
+            // navigation request for all their current tabs.
+            if (!done.request) return;
             win.info = "";
             if (r.error) { win.notice = (r.action === "mount" ? "Couldn't open the drive: " : "Couldn't eject it: ") + r.error; return }
-            if (r.action === "mount") { win.current?.go(r.path); win.current?.focusView(); return }
+            if (r.action === "mount") {
+                if (DriveRequests.canOpen(done.request)) {
+                    const pane = done.request.pane;
+                    pane.go(r.path);
+                    if (win.active && win.current === pane) pane.focusView();
+                }
+                return;
+            }
             win.info = "You can unplug it now";
         }
     }

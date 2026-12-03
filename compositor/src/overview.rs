@@ -449,7 +449,16 @@ impl WhiteRose {
     /// closes the overview. A window dragged onto a workspace moves there.
     pub fn overview_button(&mut self, pressed: bool) {
         let pos = self.overview.pointer;
-        let Some(scene) = self.overview_scene_at(pos) else { return };
+        let Some(scene) = self.overview_scene_at(pos) else {
+            // Releasing outside an output cancels, rather than leaving the
+            // next click attached to an old drag.
+            if !pressed {
+                self.overview.pressed = None;
+                self.overview.dragging = None;
+                self.overview_changed();
+            }
+            return;
+        };
         let p = (pos.x - scene.origin.x as f64, pos.y - scene.origin.y as f64);
         if pressed {
             // The hovered window's close button reaches past its corner.
@@ -478,9 +487,14 @@ impl WhiteRose {
         }
         let pressed = self.overview.pressed.take();
         if let Some(w) = self.overview.dragging.take() {
+            let from = pressed.as_ref().and_then(|(_, at)| self.output_at(*at));
+            if let Some(from) = from.filter(|o| *o != scene.output) {
+                self.move_window_to_output(&w, &from, &scene.output);
+            }
             if let Some(ws) = scene.cell_at(p) {
                 self.move_window_to(&w, ws);
             }
+            self.ipc_sync();
             self.overview_hover(pos);
             self.overview_changed();
             return;

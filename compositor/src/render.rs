@@ -435,7 +435,7 @@ pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
     let elapsed = state.start_time.elapsed();
     // Locked: only the lock screen draws; everything else waits, unseen.
     if state.is_locked() {
-        for lock in state.lock.surfaces() {
+        if let Some(lock) = state.lock.surface_for(output) {
             send_scale(lock.wl_surface(), output);
             smithay::desktop::utils::send_frames_surface_tree(
                 lock.wl_surface(),
@@ -451,16 +451,22 @@ pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
     // Windows being previewed keep drawing even where they can't be seen.
     let exporting = state.exporting_windows();
     for window in state.space.elements() {
+        let preferred = state.output_of(window);
         // A tiled window gets frames (and its scale) only from the outputs
         // its tile is on, even if the app draws past it.
         if !state.shows_on(window, output) && !exporting.contains(window) {
             continue;
         }
-        if fullscreen.as_ref().is_none_or(|f| f == window) {
+        // A frame on another monitor must not change this window's buffer
+        // scale/transform. Otherwise mixed-DPI outputs make clients resize
+        // back and forth on every frame, even while stationary.
+        if preferred.as_ref() == Some(output) {
             if let Some(s) = window.surface() {
                 send_scale(&s, output);
             }
-            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
+        if fullscreen.as_ref().is_none_or(|f| f == window) {
+            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| preferred.clone());
         }
     }
     // The pointer's own surface, if an app draws it, on the output it's on:

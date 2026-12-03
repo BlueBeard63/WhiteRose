@@ -167,6 +167,14 @@ pub struct App {
     pub handles: Vec<(ZwlrForeignToplevelHandleV1, HandleInfo)>,
     /// hyprland toplevel-export frame events, e.g. "buffer 400x300 stride 1600", "buffer_done", "failed".
     pub export_events: Vec<String>,
+    /// Clipboard integration tests inspect the actual offer and bytes.
+    pub clipboard_offer: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+    pub clipboard_mimes: Vec<String>,
+    /// Keyboard integration tests inspect client-side key/modifier state.
+    pub keyboard_keys: Vec<(u32, bool)>,
+    pub keyboard_mods: Vec<u32>,
+    pub keyboard_enter_keys: Vec<u32>,
+    pub preferred_scales: Vec<u32>,
 }
 
 #[derive(Debug, Default, Clone)]

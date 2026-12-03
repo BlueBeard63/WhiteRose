@@ -338,12 +338,13 @@ pub mod qobject {
         fn git_status(self: Pin<&mut Ops>, dir: QString, result: QString);
 
         /// Mounts a plugged-in drive in the background (the desktop may ask for
-        /// your password); `driveDone` brings {device, path} or {device, error}.
+        /// your password). Returns a request id; `driveDone` includes it,
+        /// so only the requesting window/pane opens the mounted drive.
         #[qinvokable]
-        fn mount(self: &Ops, device: &QString);
+        fn mount(self: &Ops, device: &QString) -> i32;
         /// Unmounts and powers off a drive, likewise.
         #[qinvokable]
-        fn eject(self: &Ops, device: &QString);
+        fn eject(self: &Ops, device: &QString) -> i32;
         #[qsignal]
         #[cxx_name = "driveDone"]
         fn drive_done(self: Pin<&mut Ops>, result: QString);
@@ -490,6 +491,11 @@ fn folder_size(dir: &Path, still: &dyn Fn() -> bool) -> Option<(u64, u64)> {
 
 fn q(v: Value) -> QString {
     QString::from(v.to_string().as_str())
+}
+
+fn drive_request_id() -> i32 {
+    static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn kind_name(k: Kind) -> &'static str {
@@ -1031,42 +1037,46 @@ impl qobject::Ops {
         });
     }
 
-    pub fn mount(&self, device: &QString) {
+    pub fn mount(&self, device: &QString) -> i32 {
+        let id = drive_request_id();
         let device = device.to_string();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let r = match crate::places::mount(&device) {
                 Ok(p) => {
                     crate::log::info(&format!("mounted {device} at {p}"));
-                    json!({"device": device, "action": "mount", "path": p})
+                    json!({"id": id, "device": device, "action": "mount", "path": p})
                 }
                 Err(e) => {
                     crate::log::warn(&format!("couldn't mount {device}: {e}"));
-                    json!({"device": device, "action": "mount", "error": e})
+                    json!({"id": id, "device": device, "action": "mount", "error": e})
                 }
             }
             .to_string();
             let _ = thread.queue(move |mut obj| obj.as_mut().drive_done(QString::from(r.as_str())));
         });
+        id
     }
 
-    pub fn eject(&self, device: &QString) {
+    pub fn eject(&self, device: &QString) -> i32 {
+        let id = drive_request_id();
         let device = device.to_string();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let r = match crate::places::eject(&device) {
                 Ok(()) => {
                     crate::log::info(&format!("ejected {device}"));
-                    json!({"device": device, "action": "eject"})
+                    json!({"id": id, "device": device, "action": "eject"})
                 }
                 Err(e) => {
                     crate::log::warn(&format!("couldn't eject {device}: {e}"));
-                    json!({"device": device, "action": "eject", "error": e})
+                    json!({"id": id, "device": device, "action": "eject", "error": e})
                 }
             }
             .to_string();
             let _ = thread.queue(move |mut obj| obj.as_mut().drive_done(QString::from(r.as_str())));
         });
+        id
     }
 
     pub fn ask_cloud(&self, dir: &QString) {
