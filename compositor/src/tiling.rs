@@ -476,7 +476,7 @@ impl WhiteRose {
         let windows: Vec<_> = self.workspaces.active_windows().to_vec();
         for w in windows {
             if !Self::has_state(&w, ToplevelState::Maximized)
-                || Self::has_state(&w, ToplevelState::Fullscreen)
+                || self.space.element_location(&w).is_none()
                 || !self.tileable(&w)
             {
                 continue;
@@ -486,6 +486,8 @@ impl WhiteRose {
             let id = Some(id.as_str()).filter(|s| !s.is_empty());
             let next = self.tiling.settings.layout_for(ws, id);
             if next != Layout::Floating && next != before.layout_for(ws, id) {
+                // Under fullscreen, only clear the underlying maximized
+                // state: F11/video stays full, then returns to these tiles.
                 self.unmaximize(&w);
             }
         }

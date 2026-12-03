@@ -53,13 +53,15 @@ fn overview_drags_windows_between_monitors_in_both_styles() {
                     s.overview.open.jump(1.0);
                     let first = s.space.outputs().find(|o| **o != second).cloned().unwrap();
                     let scene = s.overview_scene(&first).unwrap();
-                    let (w, _, r) = scene.windows[0].clone();
+                    // Niri preserves overlapping floating windows: pick the
+                    // topmost one, not a covered window beneath its centre.
+                    let (w, _, r) = scene.windows.last().unwrap().clone();
                     let start = scene.origin.to_f64() + Point::from((r.x + r.w / 2.0, r.y + r.h / 2.0));
                     s.on_pointer_motion(start, 1);
                     s.on_pointer_button(LEFT, ButtonState::Pressed, 2);
                     let target = Point::from((W as f64 + 500.0, 500.0));
                     s.on_pointer_motion(target, 3);
-                    assert!(s.overview.dragging.is_some());
+                    assert_eq!(s.overview.dragging.as_ref(), Some(&w));
                     s.on_pointer_button(LEFT, ButtonState::Released, 4);
                     assert_eq!(s.output_of(&w), Some(second.clone()), "{style}/{layout}");
                     assert!(s.overview.dragging.is_none() && s.overview.pressed.is_none());

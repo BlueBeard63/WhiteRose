@@ -96,10 +96,6 @@ impl WhiteRose {
         let (from_area, to_area) = (self.usable_area_on(from), self.usable_area_on(to));
         let size = (w.geometry().size.w, w.geometry().size.h);
         let loc = self.space.element_location(w).unwrap_or(from_area.loc);
-        if Self::has_state(w, ToplevelState::Fullscreen) {
-            self.fullscreen_to(w, Some(to.clone()));
-            return;
-        }
         // Where it floats (before it was tiled, maximized or snapped) moves
         // with it.
         let carry = |r: Rectangle<i32, Logical>| {
@@ -110,17 +106,28 @@ impl WhiteRose {
                 *r = carry(*r);
             }
         }
+        let tiled = self.is_tiled(w);
+        if tiled {
+            self.leave_group(w);
+            for s in &mut self.tiling.sets {
+                s.tiling.remove(w);
+            }
+        }
+        // Filling a monitor doesn't exempt a tile from changing ownership:
+        // its old tree must give up its slot and its restore rectangle must
+        // follow it too.
+        if Self::has_state(w, ToplevelState::Fullscreen) {
+            self.fullscreen_to(w, Some(to.clone()));
+            self.retile();
+            return;
+        }
         if Self::has_state(w, ToplevelState::Maximized) {
             self.fill(w, to.clone());
             self.apply(w, ToplevelState::Maximized, true, Some(to_area));
             self.retile();
             return;
         }
-        if self.is_tiled(w) {
-            self.leave_group(w);
-            for s in &mut self.tiling.sets {
-                s.tiling.remove(w);
-            }
+        if tiled {
             // On the other screen, so the tiles there take it in.
             self.space.map_element(w.clone(), carried(loc, size, from_area, to_area), false);
             self.retile();

@@ -50,16 +50,18 @@ func TestQuickSettingsOpensSettings(t *testing.T) {
 func TestLauncherCalculates(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{Shell: true})
 	bar := s.Bar()
-	bar.Press("super")
 	search := uitest.Named("Search").Role("text")
-	bar.WaitFor(search)
-	bar.Type("12*7")
-	bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
-	if got := bar.Text(search); got != "12*7" {
-		t.Errorf("the search box holds %q", got)
+	for range 3 {
+		bar.Press("super")
+		bar.WaitFor(search)
+		bar.Type("12*7")
+		bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
+		if got := bar.Text(search); got != "12*7" {
+			t.Errorf("the search box holds %q", got)
+		}
+		bar.Press("Escape")
+		bar.Gone(search)
 	}
-	bar.Press("Escape")
-	bar.Gone(search)
 }
 
 // The bar's layout button shows this workspace's window layout; clicking

@@ -165,6 +165,12 @@ Rectangle {
         // Instead of going to `path` on a click (a drive to mount first).
         property var clickInstead: null
         readonly property bool on: side.current === path
+        Accessible.role: Accessible.ListItem
+        Accessible.name: pr.name
+        Accessible.description: pr.path
+        Accessible.selected: pr.on
+        Accessible.onPressAction: pr.activate()
+        function activate() { if (pr.clickInstead) pr.clickInstead(); else side.chosen(pr.path) }
         x: 8; width: side.width - 16
         height: total > 0 ? 44 : 32
         radius: 9
@@ -278,7 +284,7 @@ Rectangle {
                 if (to >= 0 && to !== from) side.moveBookmark(path, to);
             }
             onCanceled: { if (moving) { side.dragging = ""; side.dragFrom = -1; side.dragTo = -1; pr.lift = 0 } moving = false }
-            onClicked: m => { if (moving) { moving = false; return } m.button === Qt.RightButton ? pr.secondary() : pr.clickInstead ? pr.clickInstead() : side.chosen(pr.path) }
+            onClicked: m => { if (moving) { moving = false; return } if (m.button === Qt.RightButton) pr.secondary(); else pr.activate() }
         }
         ToolTip.visible: prArea.containsMouse && pr.total > 0
         ToolTip.delay: 600

@@ -539,9 +539,9 @@ impl WhiteRose {
         self.output_at(at).or_else(|| self.space.outputs().next().cloned())
     }
 
-    /// The output a window is on: its tiles' output if it's tiled (even if
-    /// the app draws past its tile), the one it fills if maximized or
-    /// fullscreen, else the one it overlaps most, else (it hasn't drawn yet)
+    /// The output a window is on: the one it fills if maximized/fullscreen,
+    /// else its tiles' output if tiled (even if it draws past its tile),
+    /// else the one it overlaps most, else (it hasn't drawn yet)
     /// the one its corner is on, else the first.
     pub fn output_of(&self, w: &Window) -> Option<smithay::output::Output> {
         if let Some((_, o)) = self.filling.iter().find(|(f, o)| f == w && self.space.output_geometry(o).is_some()) {

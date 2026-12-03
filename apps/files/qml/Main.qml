@@ -290,6 +290,11 @@ AppWindow {
                         required property var modelData
                         required property int index
                         readonly property bool on: index === win.currentIndex
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData.title
+                        Accessible.description: modelData.current?.path ?? ""
+                        Accessible.selected: on
+                        Accessible.onPressAction: win.show(index)
                         height: 30
                         width: Math.min(200, label.implicitWidth + (closeIcon.visible ? 46 : 26))
                         radius: 9
