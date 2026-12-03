@@ -133,6 +133,14 @@ run-tty:             ## WhiteRose on the real screens: log in on a console (Ctrl
 PROJECT  := project.yaml
 project   = cd $(DAEMON) && $(GO) run ./cmd/whiterosed project $(CURDIR)/$(PROJECT)
 VERSION  ?= $(shell $(project) version)
+# Keep release builds from saturating a laptop or pushing its desktop into
+# swap. These can be overridden explicitly on a dedicated build machine.
+BUILD_CPUS   ?= 2
+BUILD_MEMORY ?= 4g
+BUILD_JOBS   ?= 2
+PACKAGE_DIR  ?= $(CURDIR)/build/packages
+BUILD_LIMITS := --cpus=$(BUILD_CPUS) --memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY) --blkio-weight=100
+BUILD_ENV    := -e CARGO_BUILD_JOBS=$(BUILD_JOBS) -e CMAKE_BUILD_PARALLEL_LEVEL=$(BUILD_JOBS) -e GOMAXPROCS=$(BUILD_JOBS)
 package: package-deb package-rpm
 
 # ---- releases (updates) ---------------------------------------------------------
@@ -174,15 +182,15 @@ changelog:           ## Write CHANGELOG.md from project.yaml
 
 package-deb:
 	docker build -q -t whiterose-build-ubuntu -f packaging/Dockerfile.ubuntu packaging >/dev/null
-	mkdir -p build/packages
-	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/build/packages":/out \
+	mkdir -p "$(PACKAGE_DIR)"
+	docker run --rm $(BUILD_LIMITS) $(BUILD_ENV) -v "$(CURDIR)":/src:ro -v "$(PACKAGE_DIR)":/out \
 		-v whiterose-ubuntu-work:/work -v whiterose-cargo:/root/.cargo/registry -v whiterose-gomod:/root/go/pkg/mod \
 		whiterose-build-ubuntu sh /src/packaging/build.sh deb $(VERSION)
 
 package-rpm:
 	docker build -q -t whiterose-build-fedora -f packaging/Dockerfile.fedora packaging >/dev/null
-	mkdir -p build/packages
-	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/build/packages":/out \
+	mkdir -p "$(PACKAGE_DIR)"
+	docker run --rm $(BUILD_LIMITS) $(BUILD_ENV) -v "$(CURDIR)":/src:ro -v "$(PACKAGE_DIR)":/out \
 		-v whiterose-fedora-work:/work -v whiterose-cargo:/root/.cargo/registry -v whiterose-gomod:/root/go/pkg/mod \
 		whiterose-build-fedora sh /src/packaging/build.sh rpm $(VERSION)
 

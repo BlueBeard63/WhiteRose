@@ -56,6 +56,13 @@ function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
 
+test("swap pressure warning does not blame an arbitrary app or suggest clearing swap", () => {
+    const text = Mem.warningText({ app: { reason: "swap" } }, "Calculator");
+    assert.equal(text[0], "Swapping is slowing the desktop");
+    assert.ok(text[1].includes("Pause heavy background jobs"));
+    assert.ok(!text.join(" ").includes("Calculator"));
+    assert.ok(!text.join(" ").includes("Anything unsaved"));
+});
 test("drive mount completion only navigates its requesting pane", () => {
     const pane = { path: "/home/me" };
     const pending = { 42: { pane, path: pane.path } };

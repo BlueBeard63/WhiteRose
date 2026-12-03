@@ -155,6 +155,11 @@ Column {
     Section { text: "Right" }
     Card {
         SettingRow {
+            title: "Application tray"
+            subtitle: "Background apps such as Discord. Right-click an icon for its menu and Quit; Shift+scroll reveals more icons."
+            Toggle { checked: page.on("bar.tray"); onToggled: v => Daemon.set("bar.tray", v) }
+        }
+        SettingRow {
             title: "Network"
             Toggle { checked: page.on("bar.network"); onToggled: v => Daemon.set("bar.network", v) }
         }

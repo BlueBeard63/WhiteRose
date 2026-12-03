@@ -1,3 +1,4 @@
+//@ pragma UseQApplication
 // WhiteRose shell entry point: `qs -p shell` (the compositor starts it with --shell).
 import QtQuick
 import Quickshell

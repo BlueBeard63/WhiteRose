@@ -152,6 +152,7 @@ var Known = map[string]Key{
 	// The strip's live preview of a workspace under the pointer.
 	"bar.workspacePreviews": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
 	"bar.media":             {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.tray":              {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	"bar.network":           {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	"bar.bluetooth":         {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	"bar.volume":            {Default: json.RawMessage(`true`), Check: into[bool](nil)},
@@ -286,6 +287,8 @@ var Known = map[string]Key{
 	"memory.protected": {Default: json.RawMessage(`[]`), Check: into(maxLen[string](100))},
 	// When memory is critical, the watcher closes the app at fault by itself.
 	"memory.autoClose": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	// Bounded file-cache reclaim during active swapping, never swapoff.
+	"memory.swapRelief": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Offer pre-releases (alpha, beta) as updates and list them under Releases.
 	"update.prerelease":        {Default: json.RawMessage(`false`), Check: into[bool](nil)},
 	"privacy.clipboardHistory": {Default: json.RawMessage(`true`), Check: into[bool](nil)},

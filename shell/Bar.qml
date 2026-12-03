@@ -102,6 +102,11 @@ PanelWindow {
             id: right
             anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
             spacing: 4
+            Loader {
+                active: Daemon.setting("bar.tray", true)
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: Tray { window: root }
+            }
             Status {
                 label: "Quick settings"
                 anchors.verticalCenter: parent.verticalCenter

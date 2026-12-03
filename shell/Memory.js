@@ -30,6 +30,9 @@ function closedText(w, name) {
 // reason }, available, total }); `name` is the app's name.
 function warningText(w, name) {
     const a = w?.app ?? {};
+    if (a.reason === "swap")
+        return ["Swapping is slowing the desktop",
+            "The system is actively using swap and waiting on memory or disk. WhiteRose tries bounded disposable-cache reclaim when safe. Pause heavy background jobs; full but inactive swap does not need clearing."];
     const used = size(a.bytes ?? 0);
     const close = "Closing it frees the memory. Anything unsaved in it is lost.";
     if (a.reason === "growing" || a.growing)
