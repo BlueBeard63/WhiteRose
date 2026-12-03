@@ -101,6 +101,53 @@ fn windowless_clipboard_helpers_offer_text_for_direct_paste() {
 /// What the copying app hands over when the compositor asks.
 struct Payload(&'static [u8]);
 
+#[test]
+fn real_wl_clipboard_helpers_copy_and_paste_without_a_window_or_history_picker() {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    if Command::new("wl-copy").arg("--version").output().is_err()
+        || Command::new("wl-paste").arg("--version").output().is_err()
+    {
+        eprintln!("wl-clipboard not installed: skipping real helper smoke test");
+        return;
+    }
+    let mut h = Headless::new(true);
+    h.drive(|_, ask| {
+        let socket = ask.run(|s| runtime_dir().join(&s.socket_name));
+        let text = "OpenCode → clipboard\nsecond line\n";
+        let mut copy = Command::new("wl-copy")
+            .args(["--foreground", "--type", "text/plain;charset=utf-8", text])
+            .env("WAYLAND_DISPLAY", &socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start wl-copy on the TEST compositor");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = copy.try_wait().unwrap() {
+                assert!(status.success(), "wl-copy failed: {status}");
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = copy.kill();
+                let _ = copy.wait();
+                panic!("wl-copy was not captured and retained by the compositor");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // wl-copy has EXITED. No source window or SUPER+V picker is needed.
+        let paste = Command::new("wl-paste")
+            .args(["--no-newline", "--type", "text/plain;charset=utf-8"])
+            .env("WAYLAND_DISPLAY", &socket)
+            .output()
+            .expect("start wl-paste on the TEST compositor");
+        assert!(paste.status.success(), "wl-paste: {}", String::from_utf8_lossy(&paste.stderr));
+        assert_eq!(String::from_utf8(paste.stdout).unwrap(), text);
+    });
+}
+
 impl Dispatch<WlDataSource, Payload> for App {
     fn event(
         _: &mut Self,

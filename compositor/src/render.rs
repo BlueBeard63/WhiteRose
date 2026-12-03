@@ -431,7 +431,9 @@ pub fn send_scale(surface: &smithay::reexports::wayland_server::protocol::wl_sur
 pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
     // The overview moved: what's under the pointer, and the shell told.
     state.overview_frame();
-    let fullscreen = state.fullscreen_on(output).cloned();
+    // Overview draws every window and the bar, even when one app normally
+    // covers the output. Those visible previews must keep receiving frames.
+    let fullscreen = if state.overview_active() { None } else { state.fullscreen_on(output).cloned() };
     let elapsed = state.start_time.elapsed();
     // Locked: only the lock screen draws; everything else waits, unseen.
     if state.is_locked() {

@@ -38,6 +38,50 @@ fn two_windows(c: &mut Client) {
 }
 
 #[test]
+fn windows_visible_in_overview_receive_frames_even_with_a_fullscreen_app() {
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (surface, _) = open(&mut c);
+        c.attach_buffer(&surface, 600, 400);
+        let (full, _) = open(&mut c);
+        c.attach_buffer(&full, 600, 400);
+        ask.run(|s| {
+            let w = s.workspaces.active_windows()[1].clone();
+            s.fullscreen(&w);
+        });
+        surface.frame(&c.queue.handle(), ());
+        surface.commit();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 0, "normally hidden behind fullscreen");
+        ask.run(|s| {
+            s.open_overview();
+            s.overview.open.jump(1.0);
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 1, "overview previews are live");
+        surface.frame(&c.queue.handle(), ());
+        surface.commit();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            s.close_overview();
+            s.overview.open.jump(0.0);
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 1, "hidden again after closing overview");
+    });
+}
+
+#[test]
 fn overview_drags_windows_between_monitors_in_both_styles() {
     for style in ["gnome", "niri"] {
         for layout in ["floating", "dwindle"] {
