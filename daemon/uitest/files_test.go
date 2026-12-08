@@ -54,6 +54,11 @@ func TestFilesLeanSidebarAndColumns(t *testing.T) {
 	files.Gone(uitest.Named("Important").Role("list item"))
 
 	files.Press("ctrl+3")
+	// Views are remembered per folder. Lend this view to its children so
+	// opening Branch tests columns, rather than the default grid view.
+	files.Click(uitest.Named("Menu").Role("push button"))
+	files.Click(uitest.Named("This folder").Role("menu item"))
+	files.Click(uitest.Named("Use its view in subfolders").Role("menu item"))
 	files.Click(uitest.Named("Branch").Described(child).Role("list item"))
 	files = files.Retitled("Branch - Files")
 	files.WaitFor(uitest.Named("leaf.txt").Role("list item"))
