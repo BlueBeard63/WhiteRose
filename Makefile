@@ -83,9 +83,19 @@ ui-test:             ## Run the click-and-check UI tests
 # Its own D-Bus session bus, like a real WhiteRose login: WhiteRose is then the
 # notification server (GNOME keeps that name on the host bus), and apps started
 # inside notify it. System services (network, Bluetooth, power) are shared.
+# NESTED_DIR=/path/to/extracted/usr/lib/whiterose/VERSION uses a packaged
+# build as-is, without recompiling or mixing it with older checkout binaries.
+NESTED_DIR ?=
+NESTED_MOD ?= super
+ifneq ($(strip $(NESTED_DIR)),)
+run-nested:
+	@test -x "$(NESTED_DIR)/bin/whiterose-wm" -a -x "$(NESTED_DIR)/bin/whiterosed" -a -x "$(NESTED_DIR)/bin/qs" -a -f "$(NESTED_DIR)/shell/shell.qml" || { echo "NESTED_DIR must be an extracted WhiteRose version folder"; exit 1; }
+	PATH="$(abspath $(NESTED_DIR))/bin:$$PATH" WHITEROSE_FILES="$(abspath $(NESTED_DIR))/bin/whiterose-files" WHITEROSE_CLOCKS="$(abspath $(NESTED_DIR))/bin/whiterose-clocks" dbus-run-session -- "$(abspath $(NESTED_DIR))/bin/whiterose-wm" --backend nested --mod "$(NESTED_MOD)" --daemon "whiterosed serve" --shell "qs -p $(abspath $(NESTED_DIR))/shell" -c "ptyxis --standalone"
+else
 run-nested:          ## WhiteRose in a window on your current desktop: bar + a terminal
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
-	cd $(WM) && PATH="$(CURDIR)/build:$$PATH" WHITEROSE_FILES="$(CURDIR)/apps/target/release/whiterose-files" WHITEROSE_CLOCKS="$(CURDIR)/apps/target/release/whiterose-clocks" dbus-run-session -- $(CARGO) run --release -- --daemon "whiterosed serve" --shell "qs -p $(CURDIR)/shell" -c "ptyxis --standalone"
+	cd $(WM) && PATH="$(CURDIR)/build:$$PATH" WHITEROSE_FILES="$(CURDIR)/apps/target/release/whiterose-files" WHITEROSE_CLOCKS="$(CURDIR)/apps/target/release/whiterose-clocks" dbus-run-session -- $(CARGO) run --release -- --mod "$(NESTED_MOD)" --daemon "whiterosed serve" --shell "qs -p $(CURDIR)/shell" -c "ptyxis --standalone"
+endif
 
 # WhiteRose's apps in the launcher, with their icons, running
 # straight from this checkout (your ~/.local only; dev-apps-remove undoes it).
