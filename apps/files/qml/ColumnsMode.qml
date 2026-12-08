@@ -93,6 +93,15 @@ FocusScope {
                     required property var modelData
                     required property int index
                     readonly property bool on: col.last ? !!root.pane.selected[modelData.path] : modelData.path === col.openChild
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: modelData.name
+                    Accessible.description: modelData.path
+                    Accessible.selected: row.on
+                    Accessible.onPressAction: {
+                        if (row.modelData.dir) root.pane.go(row.modelData.path);
+                        else if (col.last) root.pane.clickAt(row.index, false, false);
+                        else root.pane.go(root.chain[col.index].path);
+                    }
                     x: 6; width: list.width - 12; height: 30
                     radius: 8
                     color: on || drop.over ? Theme.tint(col.last || drop.over ? 0.22 : 0.12) : rowArea.containsMouse ? Theme.surface1 : "transparent"

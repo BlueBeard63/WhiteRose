@@ -22,6 +22,86 @@ func filesBinary(s *uitest.Session) string {
 	return filepath.Join(s.Repo, "apps/target/debug/whiterose-files")
 }
 
+// Everyday navigation stays short; secondary tools remain available on demand.
+// Columns still open folders with one click and retain their ancestor columns.
+func TestFilesLeanSidebarAndColumns(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{"files.adaptive": false}})
+	dir := filepath.Join(s.Home, "Documents", "browse")
+	child := filepath.Join(dir, "Branch")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "leaf.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := s.Open(filesBinary(s)+" "+dir, "browse - Files")
+	for _, name := range []string{"Home", "Documents", "Trash"} {
+		files.WaitFor(uitest.Named(name).Role("list item"))
+	}
+	for _, name := range []string{"Start", "Storage", "Clean up", "Containers", "Shelf", "Connect to server…", "Add cloud account…"} {
+		if _, ok := files.Lookup(uitest.Named(name).Role("list item")); ok {
+			t.Errorf("%s still crowds the sidebar", name)
+		}
+	}
+	files.Click(uitest.Named("More places").Role("push button"))
+	for _, name := range []string{"Start", "Storage", "Clean up", "Show tags", "Connect to server…", "Add cloud account…"} {
+		files.WaitFor(uitest.Named(name).Role("menu item"))
+	}
+	files.Click(uitest.Named("Show tags").Role("menu item"))
+	files.WaitFor(uitest.Named("Important").Role("list item"))
+	files.Click(uitest.Named("More places").Role("push button"))
+	files.Click(uitest.Named("Show tags").Role("menu item"))
+	files.Gone(uitest.Named("Important").Role("list item"))
+
+	files.Press("ctrl+3")
+	files.Click(uitest.Named("Branch").Described(child).Role("list item"))
+	files = files.Retitled("Branch - Files")
+	files.WaitFor(uitest.Named("leaf.txt").Role("list item"))
+	// This is the earlier column, not a sidebar bookmark.
+	files.WaitFor(uitest.Named("Branch").Described(child).Role("list item"))
+	files.Press("alt+Up")
+	files = files.Retitled("browse - Files")
+	files.WaitFor(uitest.Named("Branch").Described(child).Role("list item"))
+
+	files.Click(uitest.Named("More places").Role("push button"))
+	files.Click(uitest.Named("Storage").Role("menu item"))
+	files = files.Retitled("Storage - Files")
+	files.WaitFor(uitest.Named("More places").Role("push button"))
+}
+
+// A repeatable real-window listing workload. Timings are diagnostics, not a
+// fragile wall-clock assertion (headless rendering and CI machines differ).
+func TestFilesLargeFolderListing(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{
+		Settings: map[string]any{"files.adaptive": false, "files.folderSizes": false, "files.git": false},
+		Env:      map[string]string{"WHITEROSE_FILES_DEBUG": "1"},
+	})
+	dir := filepath.Join(s.Home, "Documents", "large")
+	if err := os.MkdirAll(filepath.Join(dir, "Branch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1000 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Sample %04d.txt", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := s.Open(filesBinary(s)+" "+dir, "large - Files")
+	files.Press("ctrl+2")
+	files.WaitFor(uitest.Named("Sample 0000.txt").Role("list item"))
+	// Explicit refresh exercises the same workload again with warm icon caches.
+	marker := "files-debug: list " + dir + ": 1001 entries"
+	before := strings.Count(s.Log(), marker)
+	files.Press("F5")
+	if !uitest.WaitUntil(func() bool { return strings.Count(s.Log(), marker) > before }) {
+		t.Fatal("refresh did not list all 1001 entries")
+	}
+	for _, line := range strings.Split(s.Log(), "\n") {
+		if strings.Contains(line, "files-debug: list "+dir+":") {
+			t.Log(line)
+		}
+	}
+}
+
 // Rename many: select the photos, F2, type a rule; the list shows the new
 // names as you type, and Rename renames them on disk.
 func TestRenameManyShowsNewNamesThenRenames(t *testing.T) {

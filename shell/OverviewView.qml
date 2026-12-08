@@ -77,7 +77,7 @@ Scope {
                 target: Compositor
                 function onAction(name) {
                     if (name === "overview_search") Qt.callLater(() => {
-                        if (win.hasSearch) search.forceActiveFocus();
+                        if (win && win.hasSearch && search) search.forceActiveFocus();
                     });
                 }
             }
