@@ -129,6 +129,8 @@ function summary(r, n, monitorName, activityName) {
     if (o) does.push(o === "fullscreen" ? "Full screen" : "Maximised");
     if (isPair(r.opacity)) does.push("Opacity " + percent(r.opacity[0]) + " / " + percent(r.opacity[1]));
     if (r.onTop) does.push("On top");
+    if (r.gesturesToApp === true) does.push("Gestures to app");
+    if (r.gesturesToApp === false) does.push("Desktop gestures");
     if (does.length === 0) does.push("Does nothing yet");
     return [String(n)].concat(r.app && r.title ? ["Title " + r.title] : [], does).join(" · ");
 }

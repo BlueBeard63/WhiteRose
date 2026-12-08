@@ -8,6 +8,10 @@
 //! holds what the fingers do until it can tell which gesture it is (a
 //! little movement, or a little pinch). If it's the app's after all,
 //! what was held is handed on, so the app sees the whole gesture.
+//! Two-finger gestures over app windows bypass that decision entirely,
+//! even with saved desktop pinch bindings. `windows.rules.gesturesToApp`
+//! can give an app its three/four-finger gestures too. Desktop bindings
+//! are snapshotted at begin, never changed midway through a gesture.
 //!
 //! - **Switch workspace** (left or right swipes): the slide follows the
 //!   fingers, 1:1 (`anim::Value::drive`), and when they lift it springs
@@ -218,6 +222,8 @@ pub enum Live {
     Swipe {
         fingers: u32,
         time: u32,
+        settings: GestureSettings,
+        focus: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
         dx: f64,
         dy: f64,
         held: Vec<(u32, Point<f64, Logical>)>,
@@ -225,20 +231,16 @@ pub enum Live {
     Pinch {
         fingers: u32,
         time: u32,
+        settings: GestureSettings,
+        focus: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
         held: Vec<(u32, Point<f64, Logical>, f64, f64)>,
     },
     /// Following the fingers between workspaces.
-    Workspace {
-        dx: f64,
-    },
+    Workspace { dx: f64 },
     /// The overview following the fingers open (or closed): how open it
     /// was when they started, and how far they've gone (a swipe's
     /// movement down, or a pinch's scale).
-    Overview {
-        open: bool,
-        from: f64,
-        dy: f64,
-    },
+    Overview { open: bool, from: f64, dy: f64 },
     /// Runs when the fingers lift.
     Shortcut(Action),
     /// Moving a window (the button held, as for SUPER+drag).
@@ -264,8 +266,8 @@ impl WhiteRose {
 
     /// What a gesture that's been told apart does: starts it, or hands
     /// what was held to the app.
-    fn gesture_decided(&mut self, fingers: u32, g: Gesture) -> Live {
-        match self.gestures.bound(fingers, g) {
+    fn gesture_decided(&mut self, bound: Bound) -> Live {
+        match bound {
             Bound::Workspaces => Live::Workspace { dx: 0.0 },
             Bound::Overview(_) if self.overview_style == "off" => Live::Passing,
             Bound::Overview(open) => Live::Overview { open, from: self.overview_shown(), dy: 0.0 },
@@ -280,16 +282,51 @@ impl WhiteRose {
         }
     }
 
+    /// App-first policy is decided once, before buffering any input. Look
+    /// at the window under the pointer, not the keyboard-focused window;
+    /// panels and the overview must not inherit an app's override below.
+    fn app_owns_gesture(&self, fingers: u32) -> bool {
+        if self.overview_active() {
+            return false;
+        }
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let at = pointer.current_location();
+        self.top_layer_at(at).is_none()
+            && self.window_under(at).is_some_and(|(w, _)| fingers == 2 || self.gestures_to_app(w))
+    }
+
+    /// A buffered gesture must not be replayed into a different surface
+    /// if pointer focus changes before its direction is known.
+    fn pending_gesture_lost_focus(&self) -> bool {
+        let focus = match &self.gesture {
+            Live::Swipe { focus, .. } | Live::Pinch { focus, .. } => focus,
+            _ => return false,
+        };
+        self.seat.get_pointer().and_then(|p| p.current_focus()) != *focus
+    }
+
     /// Fingers came down for a swipe. Also driven by tests.
     pub fn swipe_begin(&mut self, fingers: u32, time: u32) {
         self.activity();
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        self.gesture = if self.is_locked() || pointer.is_grabbed() || !self.gestures.takes(fingers, true) {
+        self.gesture = if self.is_locked()
+            || pointer.is_grabbed()
+            || self.app_owns_gesture(fingers)
+            || !self.gestures.takes(fingers, true)
+        {
             Live::Passing
         } else if self.gestures.drag_window && fingers == 3 {
             self.gesture_drag_begin()
         } else {
-            Live::Swipe { fingers, time, dx: 0.0, dy: 0.0, held: Vec::new() }
+            Live::Swipe {
+                fingers,
+                time,
+                settings: self.gestures.clone(),
+                focus: pointer.current_focus(),
+                dx: 0.0,
+                dy: 0.0,
+                held: Vec::new(),
+            }
         };
         if matches!(self.gesture, Live::Passing) {
             self.pass_swipe_begin(fingers, time);
@@ -298,15 +335,20 @@ impl WhiteRose {
 
     pub fn swipe_update(&mut self, time: u32, delta: Point<f64, Logical>) {
         self.activity();
+        if self.pending_gesture_lost_focus() {
+            self.gesture = Live::None;
+            return;
+        }
         match &mut self.gesture {
             Live::Passing => self.pass_swipe_update(time, delta),
-            Live::Swipe { fingers, time: began, dx, dy, held } => {
+            Live::Swipe { fingers, time: began, settings, dx, dy, held, .. } => {
                 *dx += delta.x;
                 *dy += delta.y;
                 held.push((time, delta));
                 let Some(g) = swipe_of(*dx, *dy) else { return };
+                let bound = settings.bound(*fingers, g);
                 let (fingers, began, dx, dy, held) = (*fingers, *began, *dx, *dy, std::mem::take(held));
-                self.gesture = self.gesture_decided(fingers, g);
+                self.gesture = self.gesture_decided(bound);
                 match self.gesture {
                     Live::Passing => {
                         self.pass_swipe_begin(fingers, began);
@@ -330,6 +372,10 @@ impl WhiteRose {
     }
 
     pub fn swipe_end(&mut self, time: u32, cancelled: bool) {
+        if self.pending_gesture_lost_focus() {
+            self.gesture = Live::None;
+            return;
+        }
         match std::mem::take(&mut self.gesture) {
             Live::Passing => self.pass_swipe_end(time, cancelled),
             // Lifted before it was clear: it was the app's (a small swipe).
@@ -384,23 +430,38 @@ impl WhiteRose {
     pub fn pinch_begin(&mut self, fingers: u32, time: u32) {
         self.activity();
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        self.gesture = if self.is_locked() || pointer.is_grabbed() || !self.gestures.takes(fingers, false) {
+        self.gesture = if self.is_locked()
+            || pointer.is_grabbed()
+            || self.app_owns_gesture(fingers)
+            || !self.gestures.takes(fingers, false)
+        {
             self.pass_pinch_begin(fingers, time);
             Live::Passing
         } else {
-            Live::Pinch { fingers, time, held: Vec::new() }
+            Live::Pinch {
+                fingers,
+                time,
+                settings: self.gestures.clone(),
+                focus: pointer.current_focus(),
+                held: Vec::new(),
+            }
         };
     }
 
     pub fn pinch_update(&mut self, time: u32, delta: Point<f64, Logical>, scale: f64, rotation: f64) {
         self.activity();
+        if self.pending_gesture_lost_focus() {
+            self.gesture = Live::None;
+            return;
+        }
         match &mut self.gesture {
             Live::Passing => self.pass_pinch_update(time, delta, scale, rotation),
-            Live::Pinch { fingers, time: began, held } => {
+            Live::Pinch { fingers, time: began, settings, held, .. } => {
                 held.push((time, delta, scale, rotation));
                 let Some(g) = pinch_of(scale) else { return };
+                let bound = settings.bound(*fingers, g);
                 let (fingers, began, held) = (*fingers, *began, std::mem::take(held));
-                self.gesture = self.gesture_decided(fingers, g);
+                self.gesture = self.gesture_decided(bound);
                 match self.gesture {
                     Live::Passing => {
                         self.pass_pinch_begin(fingers, began);
@@ -418,9 +479,13 @@ impl WhiteRose {
     }
 
     pub fn pinch_end(&mut self, time: u32, cancelled: bool) {
+        if self.pending_gesture_lost_focus() {
+            self.gesture = Live::None;
+            return;
+        }
         match std::mem::take(&mut self.gesture) {
             Live::Passing => self.pass_pinch_end(time, cancelled),
-            Live::Pinch { fingers, time: began, held } => {
+            Live::Pinch { fingers, time: began, held, .. } => {
                 self.pass_pinch_begin(fingers, began);
                 for (t, d, s, r) in held {
                     self.pass_pinch_update(t, d, s, r);

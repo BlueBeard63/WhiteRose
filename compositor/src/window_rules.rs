@@ -34,8 +34,16 @@ struct Look {
 struct Placing(RefCell<Option<(Output, Actions)>>);
 
 impl WhiteRose {
-    /// Takes the `windows.rules` setting. Nothing to redo: rules apply as
-    /// windows open.
+    /// Input rules are resolved at gesture start, so edits work on open
+    /// windows too. They never change ownership of a gesture in progress.
+    pub(crate) fn gestures_to_app(&self, w: &Window) -> bool {
+        let (app, title) = crate::ipc::toplevel_ids(w);
+        self.rules.resolve(app.as_deref().unwrap_or_default(), title.as_deref().unwrap_or_default()).gestures_to_app
+            == Some(true)
+    }
+
+    /// Takes `windows.rules`. Placement/look apply as windows open; input
+    /// overrides are read at the next gesture's start.
     pub fn rules_setting(&mut self, key: &str, value: &Value) {
         if key == "windows.rules" {
             self.rules = Rules::parse(value);

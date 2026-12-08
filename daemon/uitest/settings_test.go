@@ -402,6 +402,36 @@ func TestSettingsAddARuleFromAnOpenWindow(t *testing.T) {
 	s.WaitSetting("windows.rules", []any{})
 }
 
+// A gesture rule is saved as true/false or removed without disturbing the
+// rule's other actions. It applies to already open windows in the compositor.
+func TestSettingsGestureRule(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{
+		"windows.rules": []any{map[string]any{"app": "^FigCraft$", "workspace": 2}},
+	}})
+	settings := s.Settings("rules")
+	settings.Click(uitest.Named("Edit rule 1").Role("push button"))
+	for _, pick := range []struct {
+		label string
+		value any
+	}{
+		{"Pass to app", true},
+		{"Use desktop bindings", false},
+		{"No override", nil},
+	} {
+		combo := uitest.Named("Touchpad gestures").Role("combo box")
+		settings.ScrollTo(combo)
+		settings.Wheel(combo, 3)
+		settings.Click(combo)
+		settings.WaitFor(uitest.Named(pick.label).Role("menu item"))
+		settings.Activate(uitest.Named(pick.label).Role("menu item"))
+		rule := map[string]any{"app": "^FigCraft$", "workspace": 2}
+		if pick.value != nil {
+			rule["gesturesToApp"] = pick.value
+		}
+		s.WaitSetting("windows.rules", []any{rule})
+	}
+}
+
 // Settings › Scratchpads: a new pad starts as the terminal with SUPER+`;
 // given another command and placed in the middle, it's saved. Its key then
 // starts that app, whose window is the pad's (off the window list), and

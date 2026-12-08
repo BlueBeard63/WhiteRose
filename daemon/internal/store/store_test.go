@@ -227,6 +227,7 @@ func TestWindowRules(t *testing.T) {
 		`[{"app":"a","float":"yes"}]`,
 		`[{"app":"a","zone":0}]`,
 		`[{"app":"a","blur":true}]`,
+		`[{"app":"a","gesturesToApp":"yes"}]`,
 		`{"app":"a"}`,
 	} {
 		if err := s.Set("windows.rules", json.RawMessage(v)); err == nil {
@@ -238,6 +239,7 @@ func TestWindowRules(t *testing.T) {
 		`[{"app":"^org\\.gnome\\.Ptyxis$","workspace":3,"float":true,"size":[900,"60%"],"position":"centre"}]`,
 		`[{"title":"^Picture-in-Picture$","onTop":true,"opacity":[1,0.85],"position":[0,"5%"]}]`,
 		`[{"app":"a","monitor":"edid:0123456789ab","maximized":true,"fullscreen":false,"zone":2}]`,
+		`[{"app":"^FigCraft$","gesturesToApp":true},{"app":"other","gesturesToApp":false}]`,
 	} {
 		if err := s.Set("windows.rules", json.RawMessage(v)); err != nil {
 			t.Errorf("windows.rules = %s refused: %v", v, err)

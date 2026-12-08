@@ -350,4 +350,18 @@ Card {
             onToggled: on => card.patched({ onTop: on || null })
         }
     }
+    SettingRow {
+        visible: card.open
+        title: "Touchpad gestures"
+        subtitle: "Applies to open windows too. Passing gestures needs app support"
+        Choice {
+            value: card.rule.gesturesToApp === true ? "app" : card.rule.gesturesToApp === false ? "desktop" : ""
+            options: [
+                { label: "No override", value: "" },
+                { label: "Pass to app", value: "app" },
+                { label: "Use desktop bindings", value: "desktop" }
+            ]
+            onPicked: v => card.patched({ gesturesToApp: v === "" ? null : v === "app" })
+        }
+    }
 }

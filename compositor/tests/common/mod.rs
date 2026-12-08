@@ -175,6 +175,9 @@ pub struct App {
     pub keyboard_mods: Vec<u32>,
     pub keyboard_enter_keys: Vec<u32>,
     pub preferred_scales: Vec<u32>,
+    /// Actual pointer-gesture events received by the test client.
+    pub pinch_events: Vec<wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event>,
+    pub swipe_events: Vec<wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::Event>,
 }
 
 #[derive(Debug, Default, Clone)]

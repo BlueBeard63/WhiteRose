@@ -538,6 +538,8 @@ type WindowRule struct {
 	Zone       *int              `json:"zone,omitempty"`
 	// An activity's id, or "every"; none: the current one.
 	Activity string `json:"activity,omitempty"`
+	// Input-only override, applied live at each gesture's start.
+	GesturesToApp *bool `json:"gesturesToApp,omitempty"`
 }
 
 func checkWindowRules(rules []WindowRule) error {

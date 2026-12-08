@@ -608,6 +608,10 @@ test("rules: the header names a rule and says what it does", () => {
     assert.equal(R.summary({ app: "a", activity: "a1" }, 5, null, id => id === "a1" ? "Home" : ""), "5 · Home");
     assert.equal(R.summary({ app: "a", activity: "gone" }, 6, null, id => ""), "6 · Activity gone");
     assert.equal(R.summary({ app: "a" }, 4), "4 · Does nothing yet");
+    assert.equal(R.summary({ app: "a", gesturesToApp: true }, 4), "4 · Gestures to app");
+    assert.equal(R.summary({ app: "a", gesturesToApp: false }, 4), "4 · Desktop gestures");
+    assert.deepEqual(R.set([{ app: "a", gesturesToApp: true }], 0, "gesturesToApp", false),
+        [{ app: "a", gesturesToApp: false }], "an exception can restore desktop bindings");
     assert.equal(R.summary({ title: "^PiP$", opacity: [1, 0.85], onTop: true }, 6), "6 · Opacity 100% / 85% · On top");
     assert.equal(R.percent(0.849), "85%");
     assert.equal(R.summary({ app: "a", zone: 2 }, 7), "7 · Zone 2");

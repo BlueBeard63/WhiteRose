@@ -3,8 +3,8 @@
 //!
 //! Every rule that matches applies, in list order; when two set the same
 //! thing, the later one wins. The result is one [`Actions`] per window,
-//! worked out once when it opens. Pure: no compositor state, so it's tested
-//! on its own.
+//! worked out once when it opens for placement/look, or at gesture start
+//! for input overrides. Pure: no compositor state, so it's tested on its own.
 
 use regex::Regex;
 use serde_json::Value;
@@ -68,6 +68,9 @@ pub struct Actions {
     /// The activity it opens on (an id), or "every" for all of them
     /// (activities.rs); none: the current one.
     pub activity: Option<String>,
+    /// Pass gestures to this app instead of using desktop bindings. False
+    /// explicitly restores those bindings after an earlier matching rule.
+    pub gestures_to_app: Option<bool>,
 }
 
 impl Actions {
@@ -96,6 +99,7 @@ impl Actions {
             on_top: bool_of("onTop"),
             zone: small("zone"),
             activity: o.get("activity").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+            gestures_to_app: bool_of("gesturesToApp"),
         }
     }
 
@@ -117,6 +121,7 @@ impl Actions {
         over(&mut self.on_top, &later.on_top);
         over(&mut self.zone, &later.zone);
         over(&mut self.activity, &later.activity);
+        over(&mut self.gestures_to_app, &later.gestures_to_app);
     }
 
     /// Whether it sets nothing.
@@ -247,6 +252,18 @@ mod tests {
     }
 
     #[test]
+    fn gesture_rules_match_app_and_title_and_allow_later_exceptions() {
+        let r = rules(json!([
+            {"app": "^ArtCraft\\.", "gesturesToApp": true},
+            {"app": "^ArtCraft\\.FigCraft$", "title": "^Settings$", "gesturesToApp": false}
+        ]));
+        assert_eq!(r.resolve("ArtCraft.FigCraft", "Canvas").gestures_to_app, Some(true));
+        assert_eq!(r.resolve("ArtCraft.FigCraft", "Settings").gestures_to_app, Some(false));
+        assert_eq!(r.resolve("Other", "Canvas").gestures_to_app, None);
+        assert!(!r.resolve("ArtCraft.FigCraft", "Canvas").is_empty());
+    }
+
+    #[test]
     fn bad_rules_are_skipped() {
         let r = rules(json!([
             {"workspace": 2},
@@ -275,6 +292,7 @@ mod tests {
             "opacity": [1.0, 0.85],
             "onTop": true,
             "zone": 2,
+            "gesturesToApp": true,
         }]));
         assert_eq!(
             r.resolve("a", ""),
@@ -290,6 +308,7 @@ mod tests {
                 on_top: Some(true),
                 zone: Some(2),
                 activity: None,
+                gestures_to_app: Some(true),
             }
         );
     }

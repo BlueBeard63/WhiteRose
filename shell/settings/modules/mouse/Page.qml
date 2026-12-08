@@ -124,7 +124,7 @@ Column {
         SettingRow {
             divider: false
             title: "Two fingers"
-            subtitle: "Apps zoom with these"
+            subtitle: "Always passed to app windows for zoom and pan. Bindings apply outside apps"
         }
         Repeater {
             model: G.KINDS.filter(k => !k.swipe)
