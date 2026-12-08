@@ -16,6 +16,7 @@ The fifth 0.4 alpha adds an application tray, makes automatic app closure opt-in
 
 - Memory protection warns by default instead of closing apps. Automatic closure during critical memory pressure is now off by default, with clearer controls in Settings and Task manager
 - Files keeps everyday folders, bookmarks, drives and Trash in the sidebar. Start, Storage, Clean up, Containers where available, connection actions and the tags switch are under More places; Shelf appears when it holds files. Column browsing stays
+- This computer, plugged-in drives and saved or mounted network/cloud drives stay expanded in the sidebar, including when an older profile had the Drives or Network sections folded
 - Files identifies filename types much faster by preparing MIME patterns once and avoiding repeated allocations while matching. Unchanged sidebar polls no longer replace the same rows, and hidden sidebars stop polling
 
 ### Fixed

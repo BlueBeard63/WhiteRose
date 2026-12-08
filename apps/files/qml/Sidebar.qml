@@ -134,11 +134,12 @@ Rectangle {
     Timer { interval: 4000; repeat: true; running: side.visible && Qt.application.state === Qt.ApplicationActive; onTriggered: side.refresh() }
     color: Theme.sidebar
 
-    // A section's heading: click to fold the section away (remembered).
+    // Optional sections can fold away. Drives stay directly accessible.
     component Heading: Item {
         id: hd
         property string text
-        readonly property bool folded: Session.sidebarFolded.includes(hd.text)
+        property bool foldable: true
+        readonly property bool folded: hd.foldable && Session.sidebarFolded.includes(hd.text)
         width: side.width; height: label.implicitHeight + 18
         Text {
             id: label
@@ -149,12 +150,12 @@ Rectangle {
         }
         Icon {
             anchors { right: parent.right; rightMargin: 16; verticalCenter: label.verticalCenter }
-            visible: hdArea.containsMouse || hd.folded
+            visible: hd.foldable && (hdArea.containsMouse || hd.folded)
             name: hd.folded ? "chevR" : "chevDown"
             size: 11
             color: Theme.faint
         }
-        MouseArea { id: hdArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Session.foldSidebar(hd.text) }
+        MouseArea { id: hdArea; anchors.fill: parent; enabled: hd.foldable; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Session.foldSidebar(hd.text) }
     }
     function open(section) { return !Session.sidebarFolded.includes(section) }
     component PlaceRow: Rectangle {
@@ -373,9 +374,9 @@ Rectangle {
                     onSecondary: { const p = tagRow.mapToItem(side, 24, tagRow.height - 2); side.tagMenu(modelData, p.x, p.y) }
                 }
             }
-            Heading { visible: side.places.drives.length > 0; text: "Drives" }
+            Heading { visible: side.places.drives.length > 0; text: "Drives"; foldable: false }
             Repeater {
-                model: side.open("Drives") ? side.places.drives : []
+                model: side.places.drives
                 delegate: PlaceRow {
                     id: driveRow
                     required property var modelData
@@ -391,9 +392,9 @@ Rectangle {
                     }
                 }
             }
-            Heading { visible: side.servers.length > 0; text: "Network" }
+            Heading { visible: side.servers.length > 0; text: "Network"; foldable: false }
             Repeater {
-                model: side.open("Network") ? side.servers : []
+                model: side.servers
                 delegate: PlaceRow {
                     id: serverRow
                     required property var modelData
