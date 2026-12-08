@@ -1047,6 +1047,7 @@ impl WhiteRose {
             Action::CloseWindowMenu => self.close_window_menu(),
             Action::Overview(Some(true)) => self.open_overview(),
             Action::Overview(Some(false)) => self.close_overview(),
+            Action::AppLauncher if self.overview_active() => self.focus_overview_search(),
             Action::NextTab => self.next_tab(true),
             Action::PreviousTab => self.next_tab(false),
 

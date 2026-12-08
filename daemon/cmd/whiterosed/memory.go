@@ -110,9 +110,9 @@ func stateHome() string {
 	return filepath.Join(home, ".local", "state")
 }
 
-// autoClose: the memory.autoClose setting (on unless switched off).
+// autoClose is opt-in. Warnings and safe swap relief do not require it.
 func (m *memWatch) autoClose() bool {
-	on := true
+	on := false
 	if m.st != nil {
 		_ = m.st.GetInto("memory.autoClose", &on)
 	}

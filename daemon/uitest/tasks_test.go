@@ -102,11 +102,14 @@ func TestTasksAppsPerformanceAndProtection(t *testing.T) {
 
 	// Memory protection edits the same settings as Settings › Apps › Memory.
 	app.Click(uitest.Named("Memory protection").Role("radio button"))
-	app.WaitFor(uitest.Named("Close apps when memory runs out").Role("check box"))
-	app.Click(uitest.Named("Close apps when memory runs out").Role("check box"))
-	if !uitest.WaitUntil(func() bool { return s.Setting("memory.autoClose") == "false" }) {
-		t.Fatal("memory.autoClose wasn't changed")
+	autoClose := uitest.Named("Close apps when memory runs out").Role("check box")
+	if app.WaitFor(autoClose).Checked() {
+		t.Fatal("automatic closure should be off by default")
 	}
+	app.Click(autoClose)
+	s.WaitSetting("memory.autoClose", true)
+	app.Click(autoClose)
+	s.WaitSetting("memory.autoClose", false)
 	app.Click(uitest.Named("Keep Demo running").Role("check box"))
 	if !uitest.WaitUntil(func() bool { return strings.Contains(s.Setting("memory.protected"), "com.example.Demo") }) {
 		t.Fatal("memory.protected wasn't changed")

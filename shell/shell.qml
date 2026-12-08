@@ -23,6 +23,7 @@ ShellRoot {
         target: Compositor
         function onAction(name) {
             if (name === "app_launcher") ShellState.toggle("launcher");
+            else if (name === "overview_search" && ShellState.islandView === "launcher") ShellState.close();
             else if (name === "quick_settings") ShellState.togglePanel("quick");
             else if (name === "notifications") ShellState.togglePanel("notifications");
             // SUPER+V: the clipboard history, in the island.

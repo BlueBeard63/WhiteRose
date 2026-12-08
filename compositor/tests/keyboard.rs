@@ -58,6 +58,34 @@ fn super_tap_forwards_release_before_focus_changes_and_typing_still_works() {
     });
 }
 
+#[test]
+fn super_in_an_open_overview_requests_search_instead_of_toggling_it_closed() {
+    for style in ["gnome", "niri"] {
+        for super_tap in [false, true] {
+            let mut h = Headless::new(true);
+            let s = &mut h.state;
+            s.overview_setting("overview.style", &serde_json::json!(style));
+            s.overview_setting("overview.superTap", &serde_json::json!(super_tap));
+            s.open_overview();
+            s.overview.open.jump(1.0);
+            for _ in 0..2 {
+                key(s, SUPER, true);
+                key(s, SUPER, false);
+                assert_eq!(s.overview.open.target(), 1.0, "{style}/{super_tap}: overview stays open");
+                assert!(s.overview_view().unwrap().search.is_some(), "{style}/{super_tap}: search is offered");
+                assert!(!s.seat.get_keyboard().unwrap().modifier_state().logo, "SUPER is released");
+                let workspace = s.workspaces.active();
+                for code in [108 + 8, 103 + 8, 28 + 8] {
+                    key(s, code, true);
+                    key(s, code, false);
+                }
+                assert_eq!(s.workspaces.active(), workspace, "search arrows must not switch workspaces");
+                assert_eq!(s.overview.open.target(), 1.0, "search handles Enter, not niri workspace navigation");
+            }
+        }
+    }
+}
+
 // evdev codes + 8.
 const SUPER: u32 = 125 + 8;
 const KEY_2: u32 = 3 + 8;

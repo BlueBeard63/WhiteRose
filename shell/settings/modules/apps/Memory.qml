@@ -35,7 +35,7 @@ Column {
 
     PageHeader {
         title: "Memory"
-        subtitle: "When memory runs out, WhiteRose closes the app at fault instead of losing the whole session."
+        subtitle: "WhiteRose warns when memory is tight. Automatically closing apps is optional and off by default."
     }
 
     // How it stands.
@@ -87,13 +87,13 @@ Column {
         SettingRow {
             divider: false
             title: "Close apps when memory runs out"
-            subtitle: "When everything stalls, the app using the most (or growing steadily) is closed, and you're told which. Apps you keep running are never closed."
+            subtitle: "Off by default. Allow WhiteRose to close an unprotected app during critical memory pressure. Unsaved work may be lost. The system can still run out of memory when this is off."
             Toggle {
                 id: autoToggle
-                checked: Daemon.setting("memory.autoClose", true)
+                checked: Daemon.setting("memory.autoClose", false)
                 onToggled: on => {
                     Daemon.set("memory.autoClose", on);
-                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", true));
+                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", false));
                 }
             }
         }

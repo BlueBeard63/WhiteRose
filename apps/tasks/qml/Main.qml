@@ -319,7 +319,7 @@ AppWindow {
                         Column {
                             x: 16; y: 14; width: parent.width - 80; spacing: 6
                             Label { text: "Close apps when memory runs out" }
-                            Note { text: "Automatic closure only. Protected apps stay running; explicit End is a separate action." }
+                            Note { text: "Off by default. Emergency closure can lose unsaved work. Explicit End is separate." }
                         }
                         Toggle {
                             anchors.right: parent.right; anchors.rightMargin: 18

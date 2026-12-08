@@ -14,6 +14,7 @@ import (
 	"whiterose/daemon/internal/crash"
 	"whiterose/daemon/internal/memwatch"
 	"whiterose/daemon/internal/server"
+	"whiterose/daemon/internal/store"
 )
 
 // A fake app.slice and /proc: `apps` unit → [MB, pid...].
@@ -46,6 +47,46 @@ func fakeMemory(t *testing.T, availMB int, psi string, apps map[string][]int) *m
 }
 
 func reqName(n string) server.Request { return server.Request{Name: n} }
+
+func optInAutoClose(t *testing.T, m *memWatch) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if err := st.SetValue("memory.autoClose", true); err != nil {
+		t.Fatal(err)
+	}
+	m.st = st
+}
+
+func TestMemoryCriticalWarnsWithoutClosingByDefault(t *testing.T) {
+	for _, withStore := range []bool{false, true} {
+		m := fakeMemory(t, 300, "some avg10=80\nfull avg10=45\n",
+			map[string][]int{"app-gnome-firefox-1.scope": {3000, 101}})
+		m.state = t.TempDir()
+		if withStore {
+			st, err := store.Open(filepath.Join(t.TempDir(), "settings.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			m.st = st
+		}
+		m.check()
+		if m.autoClose() || m.current == nil || m.current["event"] != "memory_warning" {
+			t.Fatalf("default critical pressure should only warn: %v", m.current)
+		}
+		if len(crash.List(m.state)) != 0 {
+			t.Fatal("default policy wrote an automatic-closure record")
+		}
+		path := filepath.Join(m.slice, "app-gnome-firefox-1.scope", "cgroup.kill")
+		if b, _ := os.ReadFile(path); len(b) != 0 {
+			t.Fatal("default policy closed an app")
+		}
+	}
+}
 
 func TestMemoryWarns(t *testing.T) {
 	calm := "some avg10=0.00 avg60=0 avg300=0 total=0\nfull avg10=0.00 avg60=0 avg300=0 total=0\n"
@@ -149,6 +190,7 @@ func TestMemoryCriticalCloses(t *testing.T) {
 		"app-whiterose-org.gnome.Ptyxis-1-0.scope": {6000}, // the terminal: bigger, never closed
 	}
 	m := fakeMemory(t, 1500, stall, apps) // stalling, and under a tenth left
+	optInAutoClose(t, m)
 	m.state = t.TempDir()
 	m.version = "0.3.1"
 	var got []map[string]any
@@ -179,6 +221,7 @@ func TestMemoryCriticalCloses(t *testing.T) {
 
 	// Only the terminal left: nothing is closed.
 	m2 := fakeMemory(t, 1500, stall, map[string][]int{"app-whiterose-org.gnome.Ptyxis-1-0.scope": {6000}})
+	optInAutoClose(t, m2)
 	m2.state = t.TempDir()
 	var got2 []any
 	m2.broadcast = func(e any) { got2 = append(got2, e) }
@@ -237,6 +280,7 @@ func TestMemoryLeavesTheBuildAndBystandersAlone(t *testing.T) {
 	}
 	for _, availMB := range []int{10000, 1500, 300} { // free, short, nearly none
 		m := fakeMemory(t, availMB, stall, apps)
+		optInAutoClose(t, m)
 		m.terminal = "ghostty"
 		m.state = t.TempDir()
 		var got []map[string]any

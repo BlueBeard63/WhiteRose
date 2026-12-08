@@ -351,7 +351,11 @@ impl WhiteRose {
                     if pressed {
                         state.logo_tap_pending = !mods.ctrl && !mods.alt && !mods.shift;
                     } else if std::mem::take(&mut state.logo_tap_pending) {
-                        if state.overview_super_tap && state.overview_style != "off" {
+                        if state.overview_active() {
+                            // The visible overview owns search. Never open a
+                            // second launcher above it, or toggle it closed.
+                            tap_action = Some(Action::AppLauncher);
+                        } else if state.overview_super_tap && state.overview_style != "off" {
                             tap_action = Some(Action::Overview(None));
                         } else {
                             tap_action = state.bindings.logo_tap().cloned();
@@ -371,7 +375,11 @@ impl WhiteRose {
                 }
                 // The niri-style overview: the arrows move along the
                 // workspaces, Enter goes to the one in the middle.
-                if pressed && state.overview_active() && state.overview_style == "niri" {
+                if pressed
+                    && state.overview_active()
+                    && state.overview_style == "niri"
+                    && !state.overview.search_requested
+                {
                     use smithay::input::keyboard::keysyms as k;
                     let step = |dir| state.overview_step_target(dir).map(|ws| Action::Workspace(ws as u8 + 1));
                     // (Past either end: nothing, but not the app's either.)

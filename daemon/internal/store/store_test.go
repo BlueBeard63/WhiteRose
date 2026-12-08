@@ -62,6 +62,26 @@ func TestDefaultsSetGetAndPersistence(t *testing.T) {
 	}
 }
 
+func TestAutomaticMemoryClosureIsOptInAndResetReturnsToWarnings(t *testing.T) {
+	s, _ := open(t)
+	var on bool
+	if err := s.GetInto("memory.autoClose", &on); err != nil || on {
+		t.Fatalf("automatic closure default: %v %v", on, err)
+	}
+	if err := s.SetValue("memory.autoClose", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetInto("memory.autoClose", &on); err != nil || !on {
+		t.Fatalf("explicit opt-in ignored: %v %v", on, err)
+	}
+	if err := s.Reset("memory.autoClose"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetInto("memory.autoClose", &on); err != nil || on {
+		t.Fatalf("reset did not restore warn-only default: %v %v", on, err)
+	}
+}
+
 func TestOnlyTheUserCanReadTheDatabase(t *testing.T) {
 	_, p := open(t)
 	for _, f := range []string{p, filepath.Dir(p)} {
