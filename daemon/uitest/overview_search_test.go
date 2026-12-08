@@ -24,6 +24,11 @@ func TestSuperInOverviewFocusesItsSearchNotTheIsland(t *testing.T) {
 					s.Press("super+w")
 					ov := s.Layer("whiterose-overview")
 					search := uitest.Named("Search").Role("text")
+					// Settings arrive asynchronously. In niri mode the
+					// search is hidden until explicitly requested.
+					if style == "niri" {
+						ov.Gone(search)
+					}
 					s.Press("super")
 					ov.WaitFor(search)
 					bar.Gone(search)

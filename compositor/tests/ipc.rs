@@ -53,6 +53,37 @@ impl Shell {
 }
 
 #[test]
+fn an_open_overview_publishes_style_changes_without_another_frame() {
+    runtime_dir();
+    let mut event_loop: EventLoop<'static, WhiteRose> = EventLoop::try_new().unwrap();
+    let display: Display<WhiteRose> = Display::new().unwrap();
+    let mut state = WhiteRose::new(&mut event_loop, display, Bindings::defaults("true"));
+    let path = state.ipc.as_ref().unwrap().path.clone();
+    let mut shell = Shell::connect(&path);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.ipc.as_ref().unwrap().client_count() == 0 {
+        assert!(Instant::now() < deadline, "shell did not connect");
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state).unwrap();
+    }
+    // Drain the initial snapshot, ending with activities.
+    while shell.recv()["event"] != "activities" {}
+    state.open_overview();
+    let opened = shell.recv();
+    assert_eq!(opened["event"], "overview");
+    assert_eq!(opened["overview"]["style"], "gnome");
+    state.overview.open.jump(1.0);
+
+    // No redraw/dispatch between the setting and its event: a settled nested
+    // output cannot be relied on to produce another frame by itself.
+    for style in ["niri", "gnome"] {
+        state.overview_setting("overview.style", &serde_json::json!(style));
+        let changed = shell.recv();
+        assert_eq!(changed["event"], "overview");
+        assert_eq!(changed["overview"]["style"], style);
+    }
+}
+
+#[test]
 fn shell_ipc_round_trip() {
     runtime_dir();
     let mut event_loop: EventLoop<'static, WhiteRose> = EventLoop::try_new().unwrap();

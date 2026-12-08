@@ -66,7 +66,8 @@ build:
 # pointer and keyboard, and checks what shows. Inside a Wayland desktop the
 # sessions are nested windows; without one (or with WR_UITEST_HEADLESS=1, as
 # CI does) they use the compositor's headless backend. UITEST=Name runs only
-# tests matching Name.
+# tests matching Name. UITEST_TIMEOUT overrides the whole-suite timeout.
+UITEST_TIMEOUT ?= 20m
 shots:               ## Screenshots for review: the bar's icons and every Settings page at tile sizes (build/shots)
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
 	cd $(WM) && $(CARGO) build --release --locked
@@ -78,7 +79,7 @@ ui-test:             ## Run the click-and-check UI tests
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
 	cd $(WM) && $(CARGO) build --release --locked
 	cd apps && $(CARGO) build --locked
-	cd $(DAEMON) && $(GO) test -tags uitest -count=1 $(if $(UITEST),-run '$(UITEST)') ./uitest/
+	cd $(DAEMON) && $(GO) test -tags uitest -count=1 -timeout $(UITEST_TIMEOUT) $(if $(UITEST),-run '$(UITEST)') ./uitest/
 
 # Its own D-Bus session bus, like a real WhiteRose login: WhiteRose is then the
 # notification server (GNOME keeps that name on the host bus), and apps started

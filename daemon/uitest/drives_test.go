@@ -67,9 +67,22 @@ printf 'Mounted /dev/whiterose-test at %s/USB\n' "$HOME"
 	}
 	source := s.Open(filesBinary(s), "Source - Files")
 	other := s.WaitWindow("Other - Files")
-	source.Click(uitest.Named("Fixture USB"))
+	// Windows can appear before the compositor connects to whiterosed and
+	// applies windows.layout. Until then they float on top of one another:
+	// a click aimed at Source can hit Other instead. Wait for the layout,
+	// not just the two window titles (or a fixed startup delay).
+	var a, b [4]int
+	if !uitest.WaitUntil(func() bool {
+		a, b = source.Geometry(), other.Geometry()
+		apart := a[0]+a[2] <= b[0] || b[0]+b[2] <= a[0]
+		return apart && a[2] > 0 && b[2] > 0 && a[1] == b[1] && a[3] == b[3]
+	}) {
+		t.Fatalf("restored windows did not tile side by side: Source %v, Other %v", a, b)
+	}
+	clicked := source.Click(uitest.Named("Fixture USB").Role("list item"))
 	if !uitest.WaitUntil(func() bool { _, err := os.Stat(filepath.Join(fixture, "started")); return err == nil }) {
-		t.Fatal("mount was not requested")
+		t.Fatalf("mount was not requested: Source %v, Other %v, drive row %d,%d %dx%d",
+			source.Geometry(), other.Geometry(), clicked.X, clicked.Y, clicked.W, clicked.H)
 	}
 	// Change active tabs while the original tab waits for the mount.
 	source.Click(uitest.Named("NewTab").Role("page tab"))

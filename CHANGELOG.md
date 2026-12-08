@@ -20,6 +20,7 @@ The fifth 0.4 alpha adds an application tray, makes automatic app closure opt-in
 
 ### Fixed
 
+- Opening the niri-style overview on a GPU-backed desktop could freeze the compositor while drawing workspace wallpapers. Its renderer no longer tries to lock the same layer map twice, and changing overview style refreshes the shell immediately
 - Tapping SUPER could leave apps behaving as though the key was still held. Its release now reaches the app before the launcher takes focus
 - Pressing SUPER while the overview is open focuses its search instead of opening the island launcher. Repeated taps keep the query, and the niri-style overview offers search on demand without taking its arrow keys or Enter
 - Windows spanning monitors with different scales could receive conflicting scale updates. Each window now keeps one preferred output for its scale and transform

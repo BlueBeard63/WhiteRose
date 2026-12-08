@@ -386,9 +386,17 @@ impl WhiteRose {
     pub fn overview_setting(&mut self, key: &str, value: &serde_json::Value) {
         match key {
             "overview.style" => {
-                self.overview_style = value.as_str().unwrap_or("gnome").to_owned();
+                let style = value.as_str().unwrap_or("gnome");
+                if self.overview_style == style {
+                    return;
+                }
+                self.overview_style = style.to_owned();
                 if self.overview_style_off() {
                     self.close_overview();
+                } else if self.overview_active() {
+                    // A settled nested frame will not redraw by itself.
+                    // Publish the new style/search visibility immediately.
+                    self.overview_changed();
                 }
             }
             "overview.superTap" => self.overview_super_tap = value.as_bool().unwrap_or(false),
