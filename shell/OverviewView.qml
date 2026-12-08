@@ -7,9 +7,8 @@
 // open windows first, then everything the launcher finds; arrows move,
 // Enter opens. Esc is the compositor's (it closes the overview).
 //
-// The niri style (Figma "Overview niri - SUPER + W") has no search: only
-// the hovered window's title, under its workspace (`title_y`), and its
-// close button.
+// The niri style initially shows only the hovered window's title under its
+// workspace (`title_y`) and its close button. SUPER explicitly opens search.
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -74,6 +73,14 @@ Scope {
             LayerTitle { name: "whiterose-overview" }
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: hasSearch ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            Connections {
+                target: Compositor
+                function onAction(name) {
+                    if (name === "overview_search") Qt.callLater(() => {
+                        if (win && win.hasSearch && search) search.forceActiveFocus();
+                    });
+                }
+            }
             // Only the search takes the pointer; the windows are the compositor's.
             mask: Region { item: !win.hasSearch ? nothing : root.searching ? backdrop : field }
             Item { id: nothing; width: 0; height: 0 }

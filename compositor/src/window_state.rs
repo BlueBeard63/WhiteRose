@@ -87,12 +87,16 @@ impl WhiteRose {
         if !Self::has_state(w, ToplevelState::Maximized) {
             return;
         }
-        let rect = if Self::has_state(w, ToplevelState::Fullscreen) {
-            None // still fullscreen; only clear the flag
-        } else {
-            self.filling.retain(|(f, _)| f != w);
-            self.take_floating(w)
-        };
+        if Self::has_state(w, ToplevelState::Fullscreen) {
+            // Still fullscreen: don't replace its size with None or discard
+            // its output/restore rectangle while clearing the underlying flag.
+            w.pend(|s| s.unset(ToplevelState::Maximized));
+            w.configure();
+            self.schedule_redraw();
+            return;
+        }
+        self.filling.retain(|(f, _)| f != w);
+        let rect = self.take_floating(w);
         self.apply(w, ToplevelState::Maximized, false, rect);
         // Back into its tile, if it's tiled.
         self.retile();

@@ -77,6 +77,7 @@ Item {
                 visible: !root.closed
                 spacing: 8
                 Button {
+                    visible: (root.w?.app?.unit ?? "") !== ""
                     text: "Close " + root.name
                     kind: "primary"
                     onClicked: root.act("memory_close")

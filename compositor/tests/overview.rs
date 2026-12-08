@@ -38,6 +38,121 @@ fn two_windows(c: &mut Client) {
 }
 
 #[test]
+fn windows_visible_in_overview_receive_frames_even_with_a_fullscreen_app() {
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (surface, _) = open(&mut c);
+        c.attach_buffer(&surface, 600, 400);
+        let (full, _) = open(&mut c);
+        c.attach_buffer(&full, 600, 400);
+        ask.run(|s| {
+            let w = s.workspaces.active_windows()[1].clone();
+            s.fullscreen(&w);
+        });
+        surface.frame(&c.queue.handle(), ());
+        surface.commit();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 0, "normally hidden behind fullscreen");
+        ask.run(|s| {
+            s.open_overview();
+            s.overview.open.jump(1.0);
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 1, "overview previews are live");
+        surface.frame(&c.queue.handle(), ());
+        surface.commit();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            s.close_overview();
+            s.overview.open.jump(0.0);
+            let output = s.space.outputs().next().cloned().unwrap();
+            whiterose_wm::render::send_frame_callbacks(&output, s);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(c.app.frames_done, 1, "hidden again after closing overview");
+    });
+}
+
+#[test]
+fn overview_drags_windows_between_monitors_in_both_styles() {
+    for style in ["gnome", "niri"] {
+        for layout in ["floating", "dwindle"] {
+            let mut h = Headless::new(true);
+            let second = h.add_output("TEST-2", (W, 0));
+            h.drive(move |conn, ask| {
+                let mut c = Client::connect(&conn);
+                two_windows(&mut c);
+                ask.run(move |s| {
+                    set(s, "windows.layout", json!(layout));
+                    s.overview_setting("overview.style", &json!(style));
+                    s.open_overview();
+                    s.overview.open.jump(1.0);
+                    let first = s.space.outputs().find(|o| **o != second).cloned().unwrap();
+                    let scene = s.overview_scene(&first).unwrap();
+                    // Niri preserves overlapping floating windows: pick the
+                    // topmost one, not a covered window beneath its centre.
+                    let (w, _, r) = scene.windows.last().unwrap().clone();
+                    let start = scene.origin.to_f64() + Point::from((r.x + r.w / 2.0, r.y + r.h / 2.0));
+                    s.on_pointer_motion(start, 1);
+                    s.on_pointer_button(LEFT, ButtonState::Pressed, 2);
+                    let target = Point::from((W as f64 + 500.0, 500.0));
+                    s.on_pointer_motion(target, 3);
+                    assert_eq!(s.overview.dragging.as_ref(), Some(&w));
+                    s.on_pointer_button(LEFT, ButtonState::Released, 4);
+                    assert_eq!(s.output_of(&w), Some(second.clone()), "{style}/{layout}");
+                    assert!(s.overview.dragging.is_none() && s.overview.pressed.is_none());
+                    assert!(s.overview_active(), "dragging doesn't exit overview");
+                    assert_eq!(s.workspaces.workspace_of(&w), Some(0));
+                    assert_eq!(s.is_tiled(&w), layout != "floating");
+                });
+            });
+        }
+    }
+}
+
+#[test]
+fn niri_drag_from_hidden_workspace_keeps_it_hidden_on_the_target_monitor() {
+    let mut h = Headless::new(true);
+    let second = h.add_output("TEST-2", (W, 0));
+    h.drive(move |conn, ask| {
+        let mut c = Client::connect(&conn);
+        two_windows(&mut c);
+        ask.run(move |s| {
+            s.animation_setting("animations.workspaceSwitch", &json!(false));
+            s.overview_setting("overview.style", &json!("niri"));
+            let w = s.workspaces.active_windows()[0].clone();
+            s.move_window_to(&w, 1);
+            s.open_overview();
+            s.overview.open.jump(1.0);
+            let first = s.space.outputs().find(|o| **o != second).cloned().unwrap();
+            let scene = s.overview_scene(&first).unwrap();
+            let r = scene.windows.iter().find(|(x, _, _)| *x == w).unwrap().2;
+            // Workspace 2 only shows an edge on the right of monitor 1.
+            let start = Point::from(((r.x + r.w / 2.0).min(W as f64 - 5.0), r.y + r.h / 2.0));
+            s.on_pointer_motion(start, 1);
+            s.on_pointer_button(LEFT, ButtonState::Pressed, 2);
+            let target = s.overview_scene(&second).unwrap().cells[1];
+            let end =
+                Point::from((W as f64 + (target.x + target.w / 2.0).min(W as f64 - 5.0), target.y + target.h / 2.0));
+            s.on_pointer_motion(end, 3);
+            s.on_pointer_button(LEFT, ButtonState::Released, 4);
+            assert_eq!(s.workspaces.workspace_of(&w), Some(1));
+            assert!(s.space.element_location(&w).is_none(), "still hidden");
+            let at = s.place_of(&w).unwrap();
+            assert!(at.loc.x >= W, "hidden restore location moved too: {at:?}");
+        });
+    });
+}
+
+#[test]
 fn super_w_spreads_the_windows_and_a_click_goes_to_one() {
     let mut h = Headless::new(true);
     h.drive(|conn, ask| {

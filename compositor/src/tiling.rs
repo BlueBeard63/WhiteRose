@@ -460,7 +460,37 @@ impl WhiteRose {
             }
             _ => return false,
         }
-        *s != before
+        let changed = *s != before;
+        if changed {
+            self.restore_maximized_for_layout(&before);
+        }
+        changed
+    }
+
+    /// An explicit layout change should take maximized windows into the new
+    /// tiles, without requiring a manual restore. Fullscreen is deliberate
+    /// (video/F11): it stays full until the user exits it. Ordinary retile,
+    /// gap changes and unrelated monitor overrides must not unmaximize apps.
+    fn restore_maximized_for_layout(&mut self, before: &layout::Settings) {
+        let ws = self.workspaces.active();
+        let windows: Vec<_> = self.workspaces.active_windows().to_vec();
+        for w in windows {
+            if !Self::has_state(&w, ToplevelState::Maximized)
+                || self.space.element_location(&w).is_none()
+                || !self.tileable(&w)
+            {
+                continue;
+            }
+            let Some(output) = self.output_of(&w) else { continue };
+            let id = outputs::info(&output).id;
+            let id = Some(id.as_str()).filter(|s| !s.is_empty());
+            let next = self.tiling.settings.layout_for(ws, id);
+            if next != Layout::Floating && next != before.layout_for(ws, id) {
+                // Under fullscreen, only clear the underlying maximized
+                // state: F11/video stays full, then returns to these tiles.
+                self.unmaximize(&w);
+            }
+        }
     }
 
     /// Applies changed `windows.*` settings to every tree, re-tiles, and
@@ -767,6 +797,7 @@ impl WhiteRose {
         let Some(o) = output else { return };
         let next = self.layout_of(ws, &o).next();
         let id = outputs::info(&o).id;
+        let before = self.tiling.settings.clone();
         let s = &mut self.tiling.settings;
         let (key, value) = if !id.is_empty() && s.monitors.contains_key(&id) {
             s.monitors.insert(id, next);
@@ -791,6 +822,7 @@ impl WhiteRose {
         } else {
             self.daemon_request(serde_json::json!({"op": "set", "key": key, "value": value}));
         }
+        self.restore_maximized_for_layout(&before);
         self.apply_layout_settings();
     }
 

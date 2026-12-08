@@ -50,16 +50,18 @@ func TestQuickSettingsOpensSettings(t *testing.T) {
 func TestLauncherCalculates(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{Shell: true})
 	bar := s.Bar()
-	bar.Press("super")
 	search := uitest.Named("Search").Role("text")
-	bar.WaitFor(search)
-	bar.Type("12*7")
-	bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
-	if got := bar.Text(search); got != "12*7" {
-		t.Errorf("the search box holds %q", got)
+	for range 3 {
+		bar.Press("super")
+		bar.WaitFor(search)
+		bar.Type("12*7")
+		bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
+		if got := bar.Text(search); got != "12*7" {
+			t.Errorf("the search box holds %q", got)
+		}
+		bar.Press("Escape")
+		bar.Gone(search)
 	}
-	bar.Press("Escape")
-	bar.Gone(search)
 }
 
 // The bar's layout button shows this workspace's window layout; clicking
@@ -492,21 +494,13 @@ func TestNiriOverviewEnterGoesBack(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"overview.style": "niri"}})
 	os.MkdirAll(filepath.Join(s.Home, "alpha"), 0o755)
 	s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
-	// The setting reaches the compositor a moment after the session
-	// starts: until then it's GNOME's, whose search takes Enter (closed
-	// again with Esc).
-	closed := false
-	for i := 0; i < 10 && !closed; i++ {
-		s.Press("super+w")
-		s.Layer("whiterose-overview")
-		s.Press("Return")
-		closed = uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") })
-		if !closed {
-			s.Press("Escape")
-			uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") })
-		}
-	}
-	if !closed {
+	s.Press("super+w")
+	ov := s.Layer("whiterose-overview")
+	// Until the setting reaches the compositor, GNOME's search takes Enter.
+	// Wait for niri's workspace-only view instead of retrying open/close.
+	ov.Gone(uitest.Named("Search").Role("text"))
+	s.Press("Return")
+	if !uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") }) {
 		t.Fatal("Enter didn't close the niri-style overview")
 	}
 	if !uitest.WaitUntil(func() bool { _, focused, _ := s.Toplevel("alpha - Files"); return focused }) {

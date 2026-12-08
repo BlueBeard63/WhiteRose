@@ -213,6 +213,9 @@ pub struct Overview {
     pub pointer: Point<f64, Logical>,
     /// The output it opened on (the pointer's): the search is there.
     pub search_on: Option<String>,
+    /// Explicit search in the current overview (including the niri style,
+    /// whose workspace-only keyboard navigation is otherwise unchanged).
+    pub search_requested: bool,
     /// For the shapes drawn: stable ids, and bumped when they change.
     ids: Vec<Id>,
     commit: Cell<CommitCounter>,
@@ -229,6 +232,7 @@ impl Default for Overview {
             scroll: 0.0,
             pointer: Point::default(),
             search_on: None,
+            search_requested: false,
             ids: (0..32).map(|_| Id::new()).collect(),
             commit: Cell::new(CommitCounter::default()),
         }
@@ -281,9 +285,37 @@ impl WhiteRose {
         self.overview.open.animate_to(1.0, OPEN.mul_f64(way), anim::Curve::EaseOut, now);
         let at = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
         self.overview.pointer = at;
+        self.overview.search_requested = false;
         self.overview.search_on = self.output_at(at).map(|o| o.name());
         self.overview_hover(at);
         self.overview_changed();
+    }
+
+    /// A launcher request while the overview is visible belongs to its
+    /// search, on the output where it opened, not the island under the pointer.
+    pub fn focus_overview_search(&mut self) {
+        if self.overview.open.target() <= 0.0 {
+            self.open_overview();
+        }
+        self.overview.search_requested = true;
+        self.overview_changed();
+        let output = self
+            .space
+            .outputs()
+            .find(|o| Some(o.name()) == self.overview.search_on)
+            .or_else(|| self.space.outputs().next());
+        let surface = output.and_then(|o| {
+            layer_map_for_output(o)
+                .layers_on(WlrLayer::Overlay)
+                .find(|l| l.namespace() == "whiterose-overview" && l.can_receive_keyboard_focus())
+                .map(|l| l.wl_surface().clone())
+        });
+        if let (Some(keyboard), Some(surface)) = (self.seat.get_keyboard(), surface) {
+            keyboard.set_focus(self, Some(surface), smithay::utils::SERIAL_COUNTER.next_serial());
+        }
+        if let Some(ipc) = self.ipc.as_mut() {
+            ipc.update(crate::ipc::Event::Action { name: "overview_search".into() });
+        }
     }
 
     pub fn close_overview(&mut self) {
@@ -312,6 +344,7 @@ impl WhiteRose {
         let was = self.overview_active();
         self.overview.open.drive(v.clamp(0.0, 1.0), Instant::now());
         if !was {
+            self.overview.search_requested = false;
             let at = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
             self.overview.pointer = at;
             self.overview.search_on = self.output_at(at).map(|o| o.name());
@@ -353,9 +386,17 @@ impl WhiteRose {
     pub fn overview_setting(&mut self, key: &str, value: &serde_json::Value) {
         match key {
             "overview.style" => {
-                self.overview_style = value.as_str().unwrap_or("gnome").to_owned();
+                let style = value.as_str().unwrap_or("gnome");
+                if self.overview_style == style {
+                    return;
+                }
+                self.overview_style = style.to_owned();
                 if self.overview_style_off() {
                     self.close_overview();
+                } else if self.overview_active() {
+                    // A settled nested frame will not redraw by itself.
+                    // Publish the new style/search visibility immediately.
+                    self.overview_changed();
                 }
             }
             "overview.superTap" => self.overview_super_tap = value.as_bool().unwrap_or(false),
@@ -449,7 +490,16 @@ impl WhiteRose {
     /// closes the overview. A window dragged onto a workspace moves there.
     pub fn overview_button(&mut self, pressed: bool) {
         let pos = self.overview.pointer;
-        let Some(scene) = self.overview_scene_at(pos) else { return };
+        let Some(scene) = self.overview_scene_at(pos) else {
+            // Releasing outside an output cancels, rather than leaving the
+            // next click attached to an old drag.
+            if !pressed {
+                self.overview.pressed = None;
+                self.overview.dragging = None;
+                self.overview_changed();
+            }
+            return;
+        };
         let p = (pos.x - scene.origin.x as f64, pos.y - scene.origin.y as f64);
         if pressed {
             // The hovered window's close button reaches past its corner.
@@ -478,9 +528,14 @@ impl WhiteRose {
         }
         let pressed = self.overview.pressed.take();
         if let Some(w) = self.overview.dragging.take() {
+            let from = pressed.as_ref().and_then(|(_, at)| self.output_at(*at));
+            if let Some(from) = from.filter(|o| *o != scene.output) {
+                self.move_window_to_output(&w, &from, &scene.output);
+            }
             if let Some(ws) = scene.cell_at(p) {
                 self.move_window_to(&w, ws);
             }
+            self.ipc_sync();
             self.overview_hover(pos);
             self.overview_changed();
             return;
@@ -562,8 +617,8 @@ impl WhiteRose {
             outputs,
             hovered: self.overview.hovered.as_ref().map(|w| self.window_id(w)),
             dragging: self.overview.dragging.is_some(),
-            // The niri style has no search.
-            search: if niri {
+            // Niri keeps its workspace-only view until search is requested.
+            search: if niri && !self.overview.search_requested {
                 None
             } else {
                 self.overview.search_on.clone().or_else(|| self.space.outputs().next().map(|o| o.name()))

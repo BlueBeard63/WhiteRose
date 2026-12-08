@@ -50,12 +50,18 @@ Singleton {
     // A view opens on the active screen (the focused window's, else the
     // pointer's), so with several monitors it shows on the one in use and
     // only that island takes the keyboard — the others stay idle. When that
-    // screen has no bar (bar.screens "main", focus on another monitor), or
-    // none is known yet, it falls back to every island.
+    // screen has no bar, fall back to ONE actual bar, never every island:
+    // simultaneous exclusive keyboard requests fight over focus.
     function show(view) {
         if (view !== "idle" && !islandViews.includes(view)) return;
+        const screens = Quickshell.screens.map(s => s.name);
+        const main = Compositor.outputs.find(o => o.enabled)?.connector ?? screens[0] ?? "";
+        const bars = Daemon.setting("bar.screens", "all") === "main" ? [main] : screens;
+        // Select the output before opening the view. Otherwise every idle
+        // island briefly loads the launcher and asks for the keyboard.
+        islandScreen = view === "idle" ? "" : bars.includes(Compositor.activeScreen)
+            ? Compositor.activeScreen : bars[0] ?? "";
         islandView = view;
-        islandScreen = view !== "idle" && screenHasBar(Compositor.activeScreen) ? Compositor.activeScreen : "";
         if (view !== "idle") panel = "";
     }
     function toggle(view) { islandView === view ? close() : show(view) }

@@ -104,6 +104,136 @@ fn turning_tiling_off_puts_windows_back_where_they_floated() {
 }
 
 #[test]
+fn layout_changes_restore_maximized_windows_but_preserve_true_fullscreen() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    use whiterose_wm::win::WinExt;
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        c.open_bar();
+        for _ in 0..3 {
+            let (surface, _) = open(&mut c);
+            c.attach_buffer(&surface, 400, 300);
+        }
+        ask.run(|s| {
+            let windows = all(s);
+            let max = &windows[0];
+            let full = &windows[1];
+            s.maximize(max);
+            s.fullscreen(full);
+            set(s, "windows.layout", json!("dwindle"));
+            assert!(!max.has(State::Maximized), "explicit tiled layout restores maximized windows");
+            assert!(s.is_tiled(max));
+            assert!(full.has(State::Fullscreen), "true fullscreen is preserved");
+            // A gap change is not an explicit layout change.
+            s.maximize(max);
+            set(s, "windows.gaps.inner", json!(12));
+            assert!(max.has(State::Maximized));
+            set(s, "windows.layout", json!("master"));
+            assert!(!max.has(State::Maximized), "tiled-to-tiled changes restore too");
+            s.unfullscreen(full);
+            assert!(s.is_tiled(full));
+            assert!(rect(s, full).unwrap().2 < W);
+            set(s, "windows.layout", json!("floating"));
+            assert_eq!(rect(s, max), Some((48, 74, 400, 300)), "original floating geometry preserved");
+        });
+    });
+}
+
+#[test]
+fn layout_override_does_not_restore_maximized_windows_on_an_unaffected_monitor() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    use whiterose_wm::win::WinExt;
+    let mut h = Headless::new(true);
+    let second = h.add_output("TEST-2", (W, 0));
+    outputs::set_info(&second, outputs::OutputInfo { id: "second".into(), ..Default::default() });
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (surface, _) = open(&mut c);
+        c.attach_buffer(&surface, 400, 300);
+        ask.run(|s| {
+            let w = all(s)[0].clone();
+            s.maximize(&w);
+            set(s, "windows.layout.monitors", json!({"second": "dwindle"}));
+            assert!(w.has(State::Maximized));
+        });
+    });
+}
+
+#[test]
+fn fullscreen_from_maximized_returns_to_the_new_layout_without_losing_fullscreen_size() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    use whiterose_wm::win::WinExt;
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        c.open_bar();
+        for _ in 0..2 {
+            let (surface, _) = open(&mut c);
+            c.attach_buffer(&surface, 400, 300);
+        }
+        ask.run(|s| {
+            let w = all(s)[0].clone();
+            s.maximize(&w);
+            s.fullscreen(&w);
+            set(s, "windows.layout", json!("dwindle"));
+            assert!(w.has(State::Fullscreen));
+            assert!(!w.has(State::Maximized), "fullscreen will return to tiles, not stale maximization");
+            assert_eq!(rect(s, &w), Some((0, 0, W, H)));
+            s.unfullscreen(&w);
+            assert_eq!(rect(s, &w), Some(LEFT));
+            set(s, "windows.layout", json!("floating"));
+            assert_eq!(rect(s, &w), Some((48, 74, 400, 300)));
+        });
+    });
+}
+
+#[test]
+fn changing_layout_does_not_show_minimized_maximized_windows() {
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (surface, _) = open(&mut c);
+        c.attach_buffer(&surface, 400, 300);
+        ask.run(|s| {
+            let w = all(s)[0].clone();
+            s.maximize(&w);
+            s.minimize(&w);
+            set(s, "windows.layout", json!("dwindle"));
+            assert!(s.space.element_location(&w).is_none());
+            assert!(s.minimized.contains(&w));
+        });
+    });
+}
+
+#[test]
+fn moving_a_fullscreen_tile_transfers_tree_ownership_and_restore_geometry() {
+    use whiterose_wm::layout::Dir;
+    let mut h = Headless::new(true);
+    let second = h.add_output("TEST-2", (W, 0));
+    h.drive(move |conn, ask| {
+        let mut c = Client::connect(&conn);
+        for _ in 0..2 {
+            let (surface, _) = open(&mut c);
+            c.attach_buffer(&surface, 400, 300);
+        }
+        ask.run(move |s| {
+            set(s, "windows.layout", json!("dwindle"));
+            let w = all(s)[1].clone();
+            s.focus_window(Some(w.clone()));
+            s.fullscreen(&w);
+            s.move_focused_to_output(Dir::Right);
+            assert_eq!(s.output_of(&w), Some(second.clone()));
+            assert_eq!(s.tile_set_of(&w).map(|t| &t.output), Some(&second));
+            s.unfullscreen(&w);
+            assert_eq!(s.output_of(&w), Some(second.clone()), "restore stays on the destination monitor");
+            set(s, "windows.layout", json!("floating"));
+            assert_eq!(rect(s, &w), Some((W + 80, 80, 400, 300)), "original floating rectangle follows");
+        });
+    });
+}
+
+#[test]
 fn a_workspace_tiles_on_its_own_and_moved_windows_float_again() {
     let mut h = Headless::new(true);
     set(&mut h.state, "windows.layout.workspaces", json!({"2": "dwindle"}));

@@ -5,7 +5,86 @@ mod common;
 
 use common::*;
 use smithay::{backend::input::KeyState, input::keyboard::Keycode};
+use wayland_client::{
+    protocol::wl_keyboard::{self, WlKeyboard},
+    Connection, Dispatch, QueueHandle, WEnum,
+};
 use whiterose_wm::WhiteRose;
+
+impl Dispatch<WlKeyboard, ()> for App {
+    fn event(app: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_keyboard::Event::Key { key, state, .. } => {
+                app.keyboard_keys.push((key, state == WEnum::Value(wl_keyboard::KeyState::Pressed)));
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => app.keyboard_mods.push(mods_depressed),
+            wl_keyboard::Event::Enter { keys, .. } => {
+                app.keyboard_enter_keys = keys.as_chunks::<4>().0.iter().map(|k| u32::from_ne_bytes(*k)).collect();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn super_tap_forwards_release_before_focus_changes_and_typing_still_works() {
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let _keyboard = c.seat.get_keyboard(&c.queue.handle(), ());
+        c.open_window();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            key(s, SUPER, true);
+            key(s, SUPER, false);
+            assert!(!s.seat.get_keyboard().unwrap().modifier_state().logo);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(c.app.keyboard_keys.ends_with(&[(125, true), (125, false)]), "{:?}", c.app.keyboard_keys);
+        assert_eq!(c.app.keyboard_mods.last(), Some(&0), "SUPER released on the client too");
+        // A later focus enter must not contain the released modifier.
+        ask.run(|s| {
+            let w = s.focused_window();
+            s.focus_window(None);
+            s.focus_window(w);
+            key(s, 30 + 8, true);
+            key(s, 30 + 8, false);
+            chord(s, SUPER, KEY_2);
+        });
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(!c.app.keyboard_enter_keys.contains(&125));
+        assert!(c.app.keyboard_keys.windows(2).any(|p| p == [(30, true), (30, false)]));
+        ask.run(|s| assert_eq!(s.workspaces.active(), 1, "shortcuts still work after a tap"));
+    });
+}
+
+#[test]
+fn super_in_an_open_overview_requests_search_instead_of_toggling_it_closed() {
+    for style in ["gnome", "niri"] {
+        for super_tap in [false, true] {
+            let mut h = Headless::new(true);
+            let s = &mut h.state;
+            s.overview_setting("overview.style", &serde_json::json!(style));
+            s.overview_setting("overview.superTap", &serde_json::json!(super_tap));
+            s.open_overview();
+            s.overview.open.jump(1.0);
+            for _ in 0..2 {
+                key(s, SUPER, true);
+                key(s, SUPER, false);
+                assert_eq!(s.overview.open.target(), 1.0, "{style}/{super_tap}: overview stays open");
+                assert!(s.overview_view().unwrap().search.is_some(), "{style}/{super_tap}: search is offered");
+                assert!(!s.seat.get_keyboard().unwrap().modifier_state().logo, "SUPER is released");
+                let workspace = s.workspaces.active();
+                for code in [108 + 8, 103 + 8, 28 + 8] {
+                    key(s, code, true);
+                    key(s, code, false);
+                }
+                assert_eq!(s.workspaces.active(), workspace, "search arrows must not switch workspaces");
+                assert_eq!(s.overview.open.target(), 1.0, "search handles Enter, not niri workspace navigation");
+            }
+        }
+    }
+}
 
 // evdev codes + 8.
 const SUPER: u32 = 125 + 8;

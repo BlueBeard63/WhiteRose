@@ -108,6 +108,12 @@ impl DataDeviceHandler for WhiteRose {
         &self.data_device_state
     }
 }
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for WhiteRose {
+    fn data_control_state(&self) -> &smithay::wayland::selection::wlr_data_control::DataControlState {
+        &self.data_control_state
+    }
+}
+smithay::delegate_data_control!(WhiteRose);
 impl ClientDndGrabHandler for WhiteRose {
     fn started(
         &mut self,

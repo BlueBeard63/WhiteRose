@@ -66,7 +66,8 @@ build:
 # pointer and keyboard, and checks what shows. Inside a Wayland desktop the
 # sessions are nested windows; without one (or with WR_UITEST_HEADLESS=1, as
 # CI does) they use the compositor's headless backend. UITEST=Name runs only
-# tests matching Name.
+# tests matching Name. UITEST_TIMEOUT overrides the whole-suite timeout.
+UITEST_TIMEOUT ?= 20m
 shots:               ## Screenshots for review: the bar's icons and every Settings page at tile sizes (build/shots)
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
 	cd $(WM) && $(CARGO) build --release --locked
@@ -78,14 +79,24 @@ ui-test:             ## Run the click-and-check UI tests
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
 	cd $(WM) && $(CARGO) build --release --locked
 	cd apps && $(CARGO) build --locked
-	cd $(DAEMON) && $(GO) test -tags uitest -count=1 $(if $(UITEST),-run '$(UITEST)') ./uitest/
+	cd $(DAEMON) && $(GO) test -tags uitest -count=1 -timeout $(UITEST_TIMEOUT) $(if $(UITEST),-run '$(UITEST)') ./uitest/
 
 # Its own D-Bus session bus, like a real WhiteRose login: WhiteRose is then the
 # notification server (GNOME keeps that name on the host bus), and apps started
 # inside notify it. System services (network, Bluetooth, power) are shared.
+# NESTED_DIR=/path/to/extracted/usr/lib/whiterose/VERSION uses a packaged
+# build as-is, without recompiling or mixing it with older checkout binaries.
+NESTED_DIR ?=
+NESTED_MOD ?= super
+ifneq ($(strip $(NESTED_DIR)),)
+run-nested:
+	@test -x "$(NESTED_DIR)/bin/whiterose-wm" -a -x "$(NESTED_DIR)/bin/whiterosed" -a -x "$(NESTED_DIR)/bin/qs" -a -f "$(NESTED_DIR)/shell/shell.qml" || { echo "NESTED_DIR must be an extracted WhiteRose version folder"; exit 1; }
+	PATH="$(abspath $(NESTED_DIR))/bin:$$PATH" WHITEROSE_FILES="$(abspath $(NESTED_DIR))/bin/whiterose-files" WHITEROSE_CLOCKS="$(abspath $(NESTED_DIR))/bin/whiterose-clocks" dbus-run-session -- "$(abspath $(NESTED_DIR))/bin/whiterose-wm" --backend nested --mod "$(NESTED_MOD)" --daemon "whiterosed serve" --shell "qs -p $(abspath $(NESTED_DIR))/shell" -c "ptyxis --standalone"
+else
 run-nested:          ## WhiteRose in a window on your current desktop: bar + a terminal
 	cd $(DAEMON) && $(GO) build -o ../build/whiterosed ./cmd/whiterosed
-	cd $(WM) && PATH="$(CURDIR)/build:$$PATH" WHITEROSE_FILES="$(CURDIR)/apps/target/release/whiterose-files" WHITEROSE_CLOCKS="$(CURDIR)/apps/target/release/whiterose-clocks" dbus-run-session -- $(CARGO) run --release -- --daemon "whiterosed serve" --shell "qs -p $(CURDIR)/shell" -c "ptyxis --standalone"
+	cd $(WM) && PATH="$(CURDIR)/build:$$PATH" WHITEROSE_FILES="$(CURDIR)/apps/target/release/whiterose-files" WHITEROSE_CLOCKS="$(CURDIR)/apps/target/release/whiterose-clocks" dbus-run-session -- $(CARGO) run --release -- --mod "$(NESTED_MOD)" --daemon "whiterosed serve" --shell "qs -p $(CURDIR)/shell" -c "ptyxis --standalone"
+endif
 
 # WhiteRose's apps in the launcher, with their icons, running
 # straight from this checkout (your ~/.local only; dev-apps-remove undoes it).
@@ -133,6 +144,14 @@ run-tty:             ## WhiteRose on the real screens: log in on a console (Ctrl
 PROJECT  := project.yaml
 project   = cd $(DAEMON) && $(GO) run ./cmd/whiterosed project $(CURDIR)/$(PROJECT)
 VERSION  ?= $(shell $(project) version)
+# Keep release builds from saturating a laptop or pushing its desktop into
+# swap. These can be overridden explicitly on a dedicated build machine.
+BUILD_CPUS   ?= 2
+BUILD_MEMORY ?= 4g
+BUILD_JOBS   ?= 2
+PACKAGE_DIR  ?= $(CURDIR)/build/packages
+BUILD_LIMITS := --cpus=$(BUILD_CPUS) --memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY) --blkio-weight=100
+BUILD_ENV    := -e CARGO_BUILD_JOBS=$(BUILD_JOBS) -e CMAKE_BUILD_PARALLEL_LEVEL=$(BUILD_JOBS) -e GOMAXPROCS=$(BUILD_JOBS)
 package: package-deb package-rpm
 
 # ---- releases (updates) ---------------------------------------------------------
@@ -174,15 +193,15 @@ changelog:           ## Write CHANGELOG.md from project.yaml
 
 package-deb:
 	docker build -q -t whiterose-build-ubuntu -f packaging/Dockerfile.ubuntu packaging >/dev/null
-	mkdir -p build/packages
-	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/build/packages":/out \
+	mkdir -p "$(PACKAGE_DIR)"
+	docker run --rm $(BUILD_LIMITS) $(BUILD_ENV) -v "$(CURDIR)":/src:ro -v "$(PACKAGE_DIR)":/out \
 		-v whiterose-ubuntu-work:/work -v whiterose-cargo:/root/.cargo/registry -v whiterose-gomod:/root/go/pkg/mod \
 		whiterose-build-ubuntu sh /src/packaging/build.sh deb $(VERSION)
 
 package-rpm:
 	docker build -q -t whiterose-build-fedora -f packaging/Dockerfile.fedora packaging >/dev/null
-	mkdir -p build/packages
-	docker run --rm -v "$(CURDIR)":/src:ro -v "$(CURDIR)/build/packages":/out \
+	mkdir -p "$(PACKAGE_DIR)"
+	docker run --rm $(BUILD_LIMITS) $(BUILD_ENV) -v "$(CURDIR)":/src:ro -v "$(PACKAGE_DIR)":/out \
 		-v whiterose-fedora-work:/work -v whiterose-cargo:/root/.cargo/registry -v whiterose-gomod:/root/go/pkg/mod \
 		whiterose-build-fedora sh /src/packaging/build.sh rpm $(VERSION)
 

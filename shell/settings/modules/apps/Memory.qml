@@ -35,7 +35,7 @@ Column {
 
     PageHeader {
         title: "Memory"
-        subtitle: "When memory runs out, WhiteRose closes the app at fault instead of losing the whole session."
+        subtitle: "WhiteRose warns when memory is tight. Automatically closing apps is optional and off by default."
     }
 
     // How it stands.
@@ -62,15 +62,38 @@ Column {
 
     Card {
         SettingRow {
+            title: "Automatic swap-pressure relief"
+            subtitle: "When active swapping causes stalls, try bounded disposable-cache reclaim where permitted. Never resets swap or closes apps just because swap is full."
+            Toggle {
+                checked: Daemon.setting("memory.swapRelief", true)
+                onToggled: on => Daemon.set("memory.swapRelief", on)
+            }
+        }
+        SettingRow {
+            divider: false
+            title: "Swap"
+            Accessible.role: Accessible.StaticText
+            Accessible.name: title
+            Accessible.description: subtitle
+            subtitle: !page.st ? "Checking…" : !(page.st.swap?.total > 0) ? "Not configured"
+                : (page.st.swap.used > 0 ? Mem.size(page.st.swap.used) : "0 MB") + " of " + Mem.size(page.st.swap.total)
+                    + (page.st.swap.stalling ? " · active swap pressure" : " · no active swap pressure")
+                    + (({ unavailable: " · cache reclaim unavailable", io_busy: " · disk busy; reclaim deferred",
+                         reclaiming: " · reclaiming disposable cache", attempted: " · cache reclaim attempted",
+                         disabled: " · relief disabled" })[page.st.swap_relief] || "")
+        }
+    }
+    Card {
+        SettingRow {
             divider: false
             title: "Close apps when memory runs out"
-            subtitle: "When everything stalls, the app using the most (or growing steadily) is closed, and you're told which. Apps you keep running are never closed."
+            subtitle: "Off by default. Allow WhiteRose to close an unprotected app during critical memory pressure. Unsaved work may be lost. The system can still run out of memory when this is off."
             Toggle {
                 id: autoToggle
-                checked: Daemon.setting("memory.autoClose", true)
+                checked: Daemon.setting("memory.autoClose", false)
                 onToggled: on => {
                     Daemon.set("memory.autoClose", on);
-                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", true));
+                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", false));
                 }
             }
         }

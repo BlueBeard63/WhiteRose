@@ -4,6 +4,7 @@
 //! inherits, then hicolor) nearest the size asked for. Lookups are cached.
 
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     fs,
     path::PathBuf,
@@ -15,11 +16,57 @@ use std::{
 #[derive(Debug, Default)]
 pub struct MimeDb {
     /// "*.tar.gz" style patterns, longest first, and exact names.
-    globs: Vec<(u32, String, String)>,
+    globs: Vec<MimeGlob>,
     /// mime type -> generic icon name (from generic-icons).
     generic: HashMap<String, String>,
     /// mime type -> icon name (from the icons file).
     icons: HashMap<String, String>,
+}
+
+#[derive(Debug)]
+struct MimeGlob {
+    weight: u32,
+    specificity: usize,
+    mime: String,
+    original: NamePattern,
+    folded: NamePattern,
+}
+
+/// Most shared-mime-info patterns are exact names or simple suffixes.
+/// Compile them once rather than allocating two character arrays (and
+/// lowercasing the pattern) for every pattern of every directory entry.
+#[derive(Debug)]
+enum NamePattern {
+    Exact(String),
+    Suffix(String),
+    Prefix(String),
+    Glob(Vec<char>),
+}
+
+impl NamePattern {
+    fn new(pattern: &str) -> Self {
+        let literal = |s: &str| !s.contains(['*', '?', '[']);
+        if literal(pattern) {
+            Self::Exact(pattern.into())
+        } else if let Some(suffix) = pattern.strip_prefix('*').filter(|s| literal(s)) {
+            Self::Suffix(suffix.into())
+        } else if let Some(prefix) = pattern.strip_suffix('*').filter(|s| literal(s)) {
+            Self::Prefix(prefix.into())
+        } else {
+            Self::Glob(pattern.chars().collect())
+        }
+    }
+
+    fn matches(&self, name: &str, chars: &OnceCell<Vec<char>>) -> bool {
+        match self {
+            Self::Exact(s) => name == s,
+            Self::Suffix(s) => name.ends_with(s),
+            Self::Prefix(s) => name.starts_with(s),
+            Self::Glob(pattern) => {
+                glob_chars(pattern, chars.get_or_init(|| name.chars().collect()))
+            }
+        }
+    }
 }
 
 impl MimeDb {
@@ -33,8 +80,13 @@ impl MimeDb {
                     let (Some(w), Some(m), Some(p)) = (f.next(), f.next(), f.next()) else {
                         continue;
                     };
-                    db.globs
-                        .push((w.parse().unwrap_or(50), m.to_string(), p.to_string()));
+                    db.globs.push(MimeGlob {
+                        weight: w.parse().unwrap_or(50),
+                        specificity: p.len(),
+                        mime: m.into(),
+                        original: NamePattern::new(p),
+                        folded: NamePattern::new(&p.to_lowercase()),
+                    });
                 }
             }
             for (file, map) in [("generic-icons", &mut db.generic), ("icons", &mut db.icons)] {
@@ -46,17 +98,24 @@ impl MimeDb {
             }
         }
         // Heavier weight first, then longer (more specific) patterns.
-        db.globs
-            .sort_by(|a, b| b.0.cmp(&a.0).then(b.2.len().cmp(&a.2.len())));
+        db.globs.sort_by(|a, b| {
+            b.weight
+                .cmp(&a.weight)
+                .then(b.specificity.cmp(&a.specificity))
+        });
         db
     }
 
     /// The MIME type for a file name ("application/octet-stream" if unknown).
     pub fn type_of(&self, name: &str) -> &str {
         let lower = name.to_lowercase();
-        for (_, mime, pat) in &self.globs {
-            if glob_match(pat, name) || glob_match(&pat.to_lowercase(), &lower) {
-                return mime;
+        let original_chars = OnceCell::new();
+        let folded_chars = OnceCell::new();
+        for glob in &self.globs {
+            if glob.original.matches(name, &original_chars)
+                || glob.folded.matches(&lower, &folded_chars)
+            {
+                return &glob.mime;
             }
         }
         "application/octet-stream"
@@ -81,22 +140,48 @@ impl MimeDb {
 
 /// `*` and `?` and `[...]` globs, as shared-mime-info uses them.
 pub fn glob_match(pat: &str, s: &str) -> bool {
-    fn m(p: &[char], s: &[char]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some('*'), _) => m(&p[1..], s) || (!s.is_empty() && m(p, &s[1..])),
-            (Some('?'), Some(_)) => m(&p[1..], &s[1..]),
-            (Some('['), Some(c)) => match p.iter().position(|x| *x == ']') {
-                Some(end) => p[1..end].contains(c) && m(&p[end + 1..], &s[1..]),
-                None => false,
-            },
-            (Some(a), Some(b)) if a == b => m(&p[1..], &s[1..]),
-            _ => false,
+    NamePattern::new(pat).matches(s, &OnceCell::new())
+}
+
+/// Same glob syntax as before, but without recursive star expansion:
+/// hostile or unusual filenames must not cause exponential backtracking
+/// or grow the UI thread's stack.
+fn glob_chars(p: &[char], s: &[char]) -> bool {
+    let (mut pi, mut si, mut star, mut retry) = (0, 0, None, 0);
+    while si < s.len() {
+        if p.get(pi) == Some(&'*') {
+            star = Some(pi);
+            pi += 1;
+            retry = si;
+            continue;
+        }
+        let next = match p.get(pi) {
+            Some('?') => Some(pi + 1),
+            Some('[') => p[pi + 1..]
+                .iter()
+                .position(|c| *c == ']')
+                .and_then(|offset| {
+                    let end = pi + 1 + offset;
+                    p[pi + 1..end].contains(&s[si]).then_some(end + 1)
+                }),
+            Some(c) if *c == s[si] => Some(pi + 1),
+            _ => None,
+        };
+        if let Some(next) = next {
+            pi = next;
+            si += 1;
+        } else if let Some(at) = star {
+            retry += 1;
+            si = retry;
+            pi = at + 1;
+        } else {
+            return false;
         }
     }
-    let p: Vec<char> = pat.chars().collect();
-    let s: Vec<char> = s.chars().collect();
-    m(&p, &s)
+    while p.get(pi) == Some(&'*') {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 // ---- icon themes -------------------------------------------------------------------
@@ -376,6 +461,114 @@ mod tests {
         assert!(glob_match("*.[ch]", "main.c"));
         assert!(!glob_match("*.rs", "main.rs.bak"));
         assert!(glob_match("README*", "README.md"));
+    }
+
+    #[test]
+    fn compiled_patterns_preserve_the_existing_glob_syntax() {
+        fn reference(p: &[char], s: &[char]) -> bool {
+            match (p.first(), s.first()) {
+                (None, None) => true,
+                (Some('*'), _) => reference(&p[1..], s) || (!s.is_empty() && reference(p, &s[1..])),
+                (Some('?'), Some(_)) => reference(&p[1..], &s[1..]),
+                (Some('['), Some(c)) => match p.iter().position(|x| *x == ']') {
+                    Some(end) => p[1..end].contains(c) && reference(&p[end + 1..], &s[1..]),
+                    None => false,
+                },
+                (Some(a), Some(b)) if a == b => reference(&p[1..], &s[1..]),
+                _ => false,
+            }
+        }
+        fn words(alphabet: &[char], max_len: usize) -> Vec<String> {
+            let mut all = vec![String::new()];
+            let mut level = vec![String::new()];
+            for _ in 0..max_len {
+                level = level
+                    .iter()
+                    .flat_map(|s| alphabet.iter().map(move |c| format!("{s}{c}")))
+                    .collect();
+                all.extend(level.iter().cloned());
+            }
+            all
+        }
+        let mut patterns = words(&['a', 'b', '*', '?', '[', ']'], 3);
+        patterns.extend(["*.[ab]", "[[]*", "*a*b?", "[éİ]?"].map(String::from));
+        let names = words(&['a', 'b', 'é', 'İ', '['], 3);
+        for pattern in patterns {
+            let compiled = NamePattern::new(&pattern);
+            let chars: Vec<char> = pattern.chars().collect();
+            for name in &names {
+                assert_eq!(
+                    compiled.matches(name, &OnceCell::new()),
+                    reference(&chars, &name.chars().collect::<Vec<_>>()),
+                    "{pattern:?} against {name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn common_patterns_have_allocation_free_match_paths_and_stars_do_not_recurse() {
+        assert!(matches!(
+            NamePattern::new("Makefile"),
+            NamePattern::Exact(_)
+        ));
+        assert!(matches!(
+            NamePattern::new("*.tar.gz"),
+            NamePattern::Suffix(_)
+        ));
+        assert!(matches!(
+            NamePattern::new("README*"),
+            NamePattern::Prefix(_)
+        ));
+        let pattern = format!("{}b", "*a".repeat(40));
+        assert!(!glob_match(&pattern, &"a".repeat(255)));
+    }
+
+    #[test]
+    fn mime_priority_compound_suffixes_case_folding_and_unicode_are_unchanged() {
+        let root = Scratch::new("mime-priority");
+        fs::create_dir_all(root.join("mime")).unwrap();
+        fs::write(
+            root.join("mime/globs2"),
+            "90:text/readme:README*\n80:text/exact:README.md\n60:application/gzip:*.gz\n60:application/tar:*.tar.gz\n50:text/plain:*.txt\n70:text/special:Special.TXT\n90:text/unicode:[İ]\n",
+        ).unwrap();
+        let db = MimeDb::load(&[root.to_path_buf()]);
+        for (name, expected) in [
+            ("README.md", "text/readme"),
+            ("readme.MD", "text/readme"),
+            ("x.tar.gz", "application/tar"),
+            ("X.TAR.GZ", "application/tar"),
+            ("x.gz", "application/gzip"),
+            ("special.txt", "text/special"),
+            ("ordinary.TXT", "text/plain"),
+            ("İ", "text/unicode"),
+            ("unknown", "application/octet-stream"),
+        ] {
+            assert_eq!(db.type_of(name), expected, "{name}");
+        }
+    }
+
+    /// Run explicitly with `cargo test -p whiterose-kit mime_lookup_benchmark
+    /// -- --ignored --nocapture`. No wall-clock assertions: machines differ.
+    #[test]
+    #[ignore = "manual filename-only benchmark using the host shared-mime-info database"]
+    fn mime_lookup_benchmark() {
+        let db = MimeDb::load(&data_dirs());
+        assert!(
+            !db.globs.is_empty(),
+            "shared-mime-info database is required"
+        );
+        let names: Vec<_> = (0..1000).map(|i| format!("Sample {i:04}.txt")).collect();
+        for pass in 1..=3 {
+            let start = std::time::Instant::now();
+            for name in &names {
+                std::hint::black_box(db.type_of(std::hint::black_box(name)));
+            }
+            eprintln!(
+                "Pass {pass}: 1,000 filename-only MIME lookups: {:?}",
+                start.elapsed()
+            );
+        }
     }
 
     /// A tiny theme tree and mime database, built in a temp dir.

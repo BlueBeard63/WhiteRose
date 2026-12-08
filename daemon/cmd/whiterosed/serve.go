@@ -22,6 +22,7 @@ import (
 	"whiterose/daemon/internal/accounts"
 	"whiterose/daemon/internal/activityfiles"
 	"whiterose/daemon/internal/audio"
+	"whiterose/daemon/internal/automount"
 
 	"github.com/godbus/dbus/v5"
 
@@ -470,6 +471,31 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 	defer imgJob.stop()
 	for name, op := range imgJob.ops() {
 		srv.Ops[name] = op
+	}
+	// Only the real desktop owns removable media. Nested/headless sessions
+	// must not mount drives belonging to the host desktop or UI test runner.
+	if os.Getenv("WHITEROSE_BACKEND") == "drm" {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel() // closing the daemon never unmounts existing volumes
+		go func() {
+			acquire := func() (func(), bool) {
+				if !imgJob.gate.TryLock() {
+					return nil, false
+				}
+				return imgJob.gate.Unlock, true
+			}
+			err := automount.Run(ctx, acquire, func(device dbus.ObjectPath, path string, err error) {
+				event := map[string]any{"event": "drives", "device": device, "path": path}
+				if err != nil {
+					event["error"] = err.Error()
+					fmt.Fprintf(stderr, "whiterosed: auto-mount %s: %v\n", device, err)
+				}
+				srv.Broadcast(event)
+			})
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintln(stderr, "whiterosed: not auto-mounting drives:", err)
+			}
+		}()
 	}
 	clocksDone := make(chan struct{})
 	defer close(clocksDone)

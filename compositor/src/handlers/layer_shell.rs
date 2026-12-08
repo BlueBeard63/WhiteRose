@@ -66,6 +66,10 @@ impl WlrLayerShellHandler for WhiteRose {
         }
         self.schedule_redraw();
     }
+
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: smithay::wayland::shell::xdg::PopupSurface) {
+        self.layer_popup(popup);
+    }
 }
 delegate_layer_shell!(WhiteRose);
 

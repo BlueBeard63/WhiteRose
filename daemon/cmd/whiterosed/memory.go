@@ -65,9 +65,16 @@ type memWatch struct {
 	// asks for it (memory_warning).
 	current map[string]any
 	// Where crash records go ($XDG_STATE_HOME), and the last forced close.
-	state      string
-	version    string
-	lastClosed time.Time
+	state         string
+	version       string
+	lastClosed    time.Time
+	swapTracker   memwatch.SwapTracker
+	swapStatus    memwatch.SwapStatus
+	relief        string
+	lastRelief    time.Time
+	reliefRunning bool
+	// Test seam; production writes only delegated memory.reclaim controls.
+	reclaimCache func(string, []byte) error
 }
 
 func newMemWatch(st *store.Store, broadcast func(any)) *memWatch {
@@ -103,9 +110,9 @@ func stateHome() string {
 	return filepath.Join(home, ".local", "state")
 }
 
-// autoClose: the memory.autoClose setting (on unless switched off).
+// autoClose is opt-in. Warnings and safe swap relief do not require it.
 func (m *memWatch) autoClose() bool {
-	on := true
+	on := false
 	if m.st != nil {
 		_ = m.st.GetInto("memory.autoClose", &on)
 	}
@@ -221,12 +228,23 @@ func focusedApp() string {
 func (m *memWatch) check() {
 	apps := m.readApps()
 	avail, total, psi := m.readMemory()
+	swap, io, swapOK := m.readSwap()
 	now := m.now()
 
 	m.mu.Lock()
 	m.tr.Add(now, apps)
 	m.apps, m.lastRead, m.avail, m.total = apps, now, avail, total
 	m.level = memwatch.Judge(psi, avail, total)
+	if swapOK {
+		m.swapStatus = m.swapTracker.Observe(now, swap, os.Getpagesize(), psi, io)
+	} else {
+		m.swapStatus, m.swapTracker = memwatch.SwapStatus{}, memwatch.SwapTracker{}
+	}
+	if m.swapStatus.Stalling {
+		// Active swap plus memory/disk stalls merits a warning, not a kill
+		// merely because cold pages occupy most of the swap device.
+		m.level = max(m.level, memwatch.Tight)
+	}
 	// (Trying it out: WHITEROSE_MEMORY_LEVEL=tight acts as if memory were
 	// tight, with the real apps and their real sizes.)
 	switch os.Getenv("WHITEROSE_MEMORY_LEVEL") {
@@ -240,7 +258,9 @@ func (m *memWatch) check() {
 		growing = growing || m.tr.Growing(a.Unit)
 	}
 	level := m.level
+	swapStatus := m.swapStatus
 	m.mu.Unlock()
+	m.relieveSwap(now, swapStatus, io)
 
 	focused := ""
 	if growing || level >= memwatch.Tight {
@@ -267,10 +287,18 @@ func (m *memWatch) check() {
 	}
 	// A warning about an app that has since closed is moot (a notice that
 	// one was closed stays until it's answered).
-	if m.current != nil && m.current["event"] == "memory_warning" && !hasApp(apps, m.current["app"].(memwatch.Suspect).Unit) {
-		m.current = nil
+	if m.current != nil && m.current["event"] == "memory_warning" {
+		unit := m.current["app"].(memwatch.Suspect).Unit
+		if unit != "" && !hasApp(apps, unit) {
+			m.current = nil
+		}
 	}
 	w, ok := m.tr.Worst(apps, total, focused, m.protected)
+	if swapStatus.Stalling && (!ok || !memwatch.WorthClosing(w.Bytes, total)) {
+		// A build/container outside app.slice is not an excuse to blame a
+		// small foreground app or offer a destructive "Close" action.
+		w, ok = memwatch.Suspect{Reason: "swap"}, true
+	}
 	if !ok {
 		return
 	}
@@ -287,7 +315,7 @@ func (m *memWatch) check() {
 	}
 	m.warned[w.Unit] = now
 	m.current = map[string]any{"event": "memory_warning", "level": level.String(), "app": w,
-		"available": avail, "total": total}
+		"available": avail, "total": total, "swap": swapStatus}
 	if m.broadcast != nil {
 		m.broadcast(m.current)
 	}
@@ -394,11 +422,16 @@ func (m *memWatch) poke() {
 // 2 s window (the shortest window an unprivileged trigger may use). Without
 // triggers (an old kernel), the 30 s reading catches it, later.
 func (m *memWatch) psiTrigger() {
-	fd, err := unix.Open(filepath.Join(m.proc, "pressure/memory"), unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	m.watchPSI("memory", "some 150000 2000000\x00")
+	m.watchPSI("io", "some 400000 2000000\x00")
+}
+
+func (m *memWatch) watchPSI(resource, trigger string) {
+	fd, err := unix.Open(filepath.Join(m.proc, "pressure", resource), unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return
 	}
-	if _, err := unix.Write(fd, []byte("some 150000 2000000\x00")); err != nil {
+	if _, err := unix.Write(fd, []byte(trigger)); err != nil {
 		unix.Close(fd)
 		return
 	}
@@ -488,8 +521,15 @@ func (m *memWatch) ops() map[string]func(server.Request) (any, error) {
 					closed = append(closed, map[string]any{"id": r.ID, "app": r.App, "time": r.Time})
 				}
 			}
+			relief := m.relief
+			if !m.swapReliefEnabled() {
+				relief = "disabled"
+			} else if relief == "disabled" {
+				relief = ""
+			}
 			return map[string]any{"level": m.level.String(), "apps": rows, "read": m.lastRead.UnixMilli(),
-				"available": m.avail, "total": m.total, "closed": closed, "terminal": m.terminal}, nil
+				"available": m.avail, "total": m.total, "closed": closed, "terminal": m.terminal,
+				"swap": m.swapStatus, "swap_relief": relief}, nil
 		},
 	}
 }

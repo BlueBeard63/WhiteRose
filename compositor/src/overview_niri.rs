@@ -222,21 +222,26 @@ pub(crate) fn elements(
 
     // Each workspace on screen: its wallpaper (and what sits on it),
     // scaled, over a plain one for when there's none.
-    let map = layer_map_for_output(output);
-    for i in 0..state.workspaces.count() {
-        let c = zoom.cell(i, t);
-        if !c.overlaps(&screen) {
-            continue;
-        }
-        let z = c.w / zoom.w.max(1.0);
-        for layer in [WlrLayer::Bottom, WlrLayer::Background] {
-            for l in map.layers_on(layer).rev() {
-                let loc = map.layer_geometry(l).map(|g| g.loc).unwrap_or_default();
-                let at = Point::<f64, smithay::utils::Logical>::from((c.x + loc.x as f64 * z, c.y + loc.y as f64 * z));
-                overview::layer_scaled(renderer, l, at, scale, z, &mut out);
+    {
+        // The backdrop below calls overview::layers, which locks this same
+        // map. Release the workspace-wallpaper guard before drawing it.
+        let map = layer_map_for_output(output);
+        for i in 0..state.workspaces.count() {
+            let c = zoom.cell(i, t);
+            if !c.overlaps(&screen) {
+                continue;
             }
+            let z = c.w / zoom.w.max(1.0);
+            for layer in [WlrLayer::Bottom, WlrLayer::Background] {
+                for l in map.layers_on(layer).rev() {
+                    let loc = map.layer_geometry(l).map(|g| g.loc).unwrap_or_default();
+                    let at =
+                        Point::<f64, smithay::utils::Logical>::from((c.x + loc.x as f64 * z, c.y + loc.y as f64 * z));
+                    overview::layer_scaled(renderer, l, at, scale, z, &mut out);
+                }
+            }
+            shapes.solid(&mut out, c, overview::CELL, 1.0);
         }
-        shapes.solid(&mut out, c, overview::CELL, 1.0);
     }
 
     // Behind it all: the wallpaper through glass.
