@@ -2,6 +2,46 @@
 
 Every WhiteRose release, newest first. Written from `project.yaml` by `make changelog`; edit that, not this.
 
+## 0.4.0-alpha.5 · Desktop fixes, the application tray and faster Files (alpha) (2026-12-08)
+
+The fifth 0.4 alpha adds an application tray, makes automatic app closure opt-in, and brings faster file listings with a quieter sidebar. It also fixes SUPER handling, mixed-scale monitors, overview dragging, fullscreen and tiling transitions, clipboard helpers and removable-drive navigation.
+
+### Added
+
+- An application tray in the top bar for StatusNotifierItem and AppIndicator apps. Click an icon to activate the app, or right-click for its own menu. Settings › Top bar can hide the tray
+- Eligible removable drives mount automatically for the desktop session, even when Files is closed. Closing Files leaves them mounted; use Eject when you're finished. A drive you explicitly unmount or eject is not mounted again until you reconnect it
+- Swap-pressure monitoring and bounded disposable-cache reclaim when active swapping causes stalls and the system permits it. Settings › Apps › Memory shows swap use, whether it is causing stalls, and whether relief is available
+
+### Changed
+
+- Memory protection warns by default instead of closing apps. Automatic closure during critical memory pressure is now off by default, with clearer controls in Settings and Task manager
+- Files keeps everyday folders, bookmarks, drives and Trash in the sidebar. Start, Storage, Clean up, Containers where available, connection actions and the tags switch are under More places; Shelf appears when it holds files. Column browsing stays
+- Files identifies filename types much faster by preparing MIME patterns once and avoiding repeated allocations while matching. Unchanged sidebar polls no longer replace the same rows, and hidden sidebars stop polling
+
+### Fixed
+
+- Tapping SUPER could leave apps behaving as though the key was still held. Its release now reaches the app before the launcher takes focus
+- Pressing SUPER while the overview is open focuses its search instead of opening the island launcher. Repeated taps keep the query, and the niri-style overview offers search on demand without taking its arrow keys or Enter
+- Windows spanning monitors with different scales could receive conflicting scale updates. Each window now keeps one preferred output for its scale and transform
+- Dragging windows between monitors in the overview now transfers their monitor ownership as well as their workspace, including maximized and fullscreen windows. Releasing a drag outside the outputs cancels it cleanly
+- Choosing a tiled layout now brings maximized windows into the tiles without a manual restore. True fullscreen, such as F11 or video playback, stays fullscreen until you leave it
+- Window previews and the bar keep receiving frame updates in the overview even when a fullscreen app normally covers the monitor
+- Clipboard helpers without an application window, such as wl-copy, can now read and set the clipboard through the data-control protocol
+- Mounting a drive from Files only opens it in the pane that requested it. Other windows and tabs stay where they are, and navigating elsewhere while it mounts cancels the automatic navigation
+- Files' column rows now expose their names, paths and selection to assistive technology
+
+This is still an alpha. The wider interaction and motion rework, a possible Files toolkit change, and the investigation into long-session slowdowns are not complete.
+
+Your settings carry over, including any saved choice to close apps automatically. To use warning-only memory protection, turn off Close apps when memory runs out in Settings › Apps › Memory. With it off, WhiteRose will not close apps to relieve pressure, but the system can still run out of memory.
+
+Swap relief does not reset or empty swap, clear system-wide caches, request administrator access, or close apps just because swap is full. If cache reclaim is unavailable, WhiteRose reports that rather than bypassing the restriction.
+
+Tray menus come from the apps themselves. Quit or Exit is available only when the app supplies it; the tray does not force-kill apps.
+
+Once published, this alpha can be installed from Settings › Updates › Releases with Pre-releases enabled, or with its release's `install.sh`.
+
+Contributors: @BlueBeard63
+
 ## 0.4.0-alpha.4 · Calculator, Clocks, Task manager and Disk imager (alpha) (2026-11-28)
 
 The fourth 0.4 alpha brings all four new apps: Calculator, Clocks, Task manager and Disk imager, plus activity, clipboard and Notepad fixes. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
