@@ -2,6 +2,45 @@
 
 Every WhiteRose release, newest first. Written from `project.yaml` by `make changelog`; edit that, not this.
 
+## 0.4.0-alpha.6 · Safer memory protection and responsive file browsing (alpha) (2026-12-17)
+
+The sixth 0.4 alpha starts the resource-management and compatibility work: Snap workloads are included in memory protection, warnings no longer change the kernel's kill order, folder listings run off the window thread, and retained clipboard copies preserve their original formats.
+
+### Changed
+
+- Clipboard history defaults to the ten most recent copies. The saved cap is enforced on startup, and unused clipboard image files are removed; a larger history remains an explicit Privacy setting
+- Memory warnings are observational: suspected growth no longer raises an app's OOM score, and suspicion clears when the workload changes
+- Automatic app closure remains opt-in and waits for sustained critical pressure. A warning's Close action no longer silently escalates to Force end
+- Files lists local folders, ancestor columns and recent files in the background. Separate bounded local and network worker pools prevent a slow share from creating a thread per refresh; superseded queued requests are skipped and stale results are ignored
+- Memory pressure without a sufficiently large unprotected app produces a system-level warning instead of blaming a small app. Growth warnings explain that background growth is not necessarily a leak
+
+### Fixed
+
+- Snap apps such as Firefox and Teams were omitted from memory protection and Task manager's app grouping
+- Memory-close actions now use the same scope-identity and pidfd safety checks as Task manager, recheck protection, and reject stale warnings targeting a replacement scope
+- Programs opened from Files now launch through the compositor into their own app scopes instead of inheriting Files' group. Every known terminal receives launch-time protection, not just the default terminal
+- Retaining clipboard copies no longer replaces HTML, application-specific formats or file-cut markers with a simplified history entry
+- Clipboard capture has bounded concurrent readers, format count, retained bytes and a shared deadline. Incomplete or oversized offers stay with their original source rather than being replaced with a partial copy
+- Release creation pins its tag to the exact checked commit instead of GitHub's default branch, rejects existing tags, and checks for dirty or changed source before building and publishing
+
+This is the first resource-safety pass, not a completed performance overhaul.
+It does not change zram, swap, swappiness, system-wide caches or installed apps.
+Automatic app closure remains off by default; saved choices carry over.
+
+Rich clipboard formats are retained for direct paste when they fit the capture
+limits. Clipboard history remains a simplified text, image or file entry.
+Opening a history entry does not restore application-specific formats.
+
+Screen-sharing portals, broader session/autostart integration, incremental
+file models and GPU-preview optimization remain follow-up work. No toolkit
+replacement is included.
+
+Compositor crash recovery and application persistence are tracked in issue #84.
+Their current boundaries and remaining investigation are documented in
+docs/compositor-recovery.md; transparent app reconnection is not implemented.
+
+Contributors: @BlueBeard63
+
 ## 0.4.0-alpha.5 · Desktop fixes, the application tray and faster Files (alpha) (2026-12-08)
 
 The fifth 0.4 alpha adds an application tray, makes automatic app closure opt-in, and brings faster file listings with a quieter sidebar. It also fixes SUPER handling, mixed-scale monitors, overview dragging, fullscreen and tiling transitions, clipboard helpers and removable-drive navigation.

@@ -10,7 +10,7 @@
 
 </div>
 
-WhiteRose is a complete desktop: its own compositor, shell, session daemon and apps, designed together in one Figma file. It isn't a theme on GNOME or KDE, and it isn't built on niri or Hyprland. Efficiency comes first: nothing polls, nothing redraws that didn't change, and anything not on screen isn't running.
+WhiteRose is a complete desktop: its own compositor, shell, session daemon and apps, designed together in one Figma file. It isn't a theme on GNOME or KDE, and it isn't built on niri or Hyprland. Efficiency comes first: redraw only what changed, stop hidden UI from drawing, and keep background work bounded without stopping calls, downloads or builds.
 
 ## Install
 
@@ -50,7 +50,7 @@ sudo dnf install ./whiterose-core-*.x86_64.rpm ./whiterose-*.x86_64.rpm
 
 **Files and Notepad.** A file manager with tabs, dual panes, indexed search, tags, network shares, cloud drives and no dialogs ([everything it does](apps/files/FEATURES.md)), and a plain-text and code editor.
 
-**Hard to break.** Updates are signed, installed beside the running version and switched behind a health check, with your settings put back if the new one doesn't come up. Running out of memory closes the app at fault, never the session or your terminal. Crashes are recorded, and reporting one takes a key press (SUPER+SHIFT+B).
+**Recovery and memory pressure.** Updates are signed, installed beside the running version and switched behind a health check, with your settings put back if the new one doesn't come up. Memory protection warns by default; automatic closure is opt-in, excludes known terminals and protected apps, and uses identity-checked app scopes. It reduces risk, but cannot guarantee survival of a system-wide out-of-memory event. Crashes are recorded, and reporting one takes a key press (SUPER+SHIFT+B).
 
 ## Screenshots
 
