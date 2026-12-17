@@ -16,27 +16,34 @@ FocusScope {
     // comes), so the window never waits on the server.
     property var cache: ({})
     property var asked: ({})
+    property string listingOwner: ""
+    Component.onCompleted: root.listingOwner = Session.listingOwner()
+    onChainChanged: {
+        const paths = root.chain.slice(0, -1).map(c => c.path);
+        const cache = {}, asked = {};
+        for (const p of paths) {
+            if (root.cache[p] !== undefined) cache[p] = root.cache[p];
+            if (root.asked[p] !== undefined) asked[p] = root.asked[p];
+        }
+        root.cache = cache;
+        root.asked = asked;
+    }
     readonly property var lists: {
         void pane.stamp; void pane.hidden; void root.cache;
         return chain.slice(0, -1).map(c => {
-            if (pane.remote) {
-                const hit = root.cache[c.path];
-                if (hit === undefined) Qt.callLater(() => root.askColumn(c.path));
-                return hit ?? [];
-            }
-            const r = JSON.parse(Fs.list(c.path, pane.hidden, "name", false, 20, Session.foldersAt));
-            return r.ok ? r.entries : [];
+            const hit = root.cache[c.path];
+            if (hit === undefined) Qt.callLater(() => root.askColumn(c.path));
+            return hit ?? [];
         });
     }
     function askColumn(path) {
-        if (root.asked[path]) return;
-        root.asked[path] = true;
-        Ops.listFolder(path, pane.hidden, "name", false, 20, Session.foldersAt);
+        if (root.asked[path] || root.listingOwner === "") return;
+        root.asked[path] = Ops.listFolder(root.listingOwner + ":" + path, path, pane.hidden, "name", false, 20, Session.foldersAt);
     }
     Connections {
         target: Ops
-        function onFolderListed(path, result) {
-            if (!root.asked[path]) return;
+        function onFolderListed(id, path, result) {
+            if (root.asked[path] !== id) return;
             delete root.asked[path];
             const r = JSON.parse(result);
             const c = Object.assign({}, root.cache);
@@ -48,6 +55,7 @@ FocusScope {
     Connections {
         target: pane
         function onHiddenChanged() { root.cache = {}; root.asked = {} }
+        function onStampChanged() { root.cache = {}; root.asked = {} }
     }
 
     ListView {

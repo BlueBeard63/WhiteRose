@@ -68,6 +68,10 @@ FocusScope {
     readonly property bool remote: pane.path.startsWith("/") && Fs.isRemote(pane.path)
     property bool loading: false
     property real askedAt: 0
+    property string listingOwner: ""
+    property int listingRequest: -1
+    property int aheadRequest: -1
+    property var pendingSelection: null
     // The last listings of network folders (40 at most): a folder visited
     // again shows at once, then the fresh listing replaces it.
     property var remoteSeen: ({})
@@ -98,10 +102,11 @@ FocusScope {
         }
     }
     function readAhead() {
-        if (pane.aheadNow !== "" || pane.ahead.length === 0 || !pane.remote) return;
+        if (pane.aheadNow !== "" || pane.ahead.length === 0 || !pane.remote || !pane.visible
+            || Qt.application.state !== Qt.ApplicationActive) return;
         pane.aheadNow = pane.ahead[0];
         pane.ahead = pane.ahead.slice(1);
-        Ops.listFolder(pane.aheadNow, pane.hidden, pane.sortBy, pane.descending, 48, Session.foldersAt);
+        pane.aheadRequest = Ops.listFolder(pane.listingOwner + ":ahead", pane.aheadNow, pane.hidden, pane.sortBy, pane.descending, 48, Session.foldersAt);
     }
     readonly property bool wantsGit: Session.git && !pane.special && !pane.readOnly && !pane.searching && pane.path.startsWith("/") && !pane.remote
     function askGit() { if (pane.wantsGit && pane.visible) Ops.askGit(pane.path) }
@@ -317,7 +322,11 @@ FocusScope {
         }
     }
 
-    function load() {
+    function load(select) {
+        if (pane.listingOwner === "") return;
+        pane.pendingSelection = select ?? null;
+        pane.listingRequest = -1;
+        pane.loading = false;
         // Searching: the same search again (things may have changed).
         if (pane.searching) { pane.find({}); return }
         if (pane.ownView) { pane.error = ""; pane.entries = []; pane.stamp = 0; return }
@@ -332,32 +341,30 @@ FocusScope {
             const seen = pane.remoteSeen[pane.remoteKey(pane.path)];
             if (seen) pane.applyListing(seen);
             if (seen && Fs.debug()) console.log("files-debug: shown " + pane.path + " at once (read ahead or seen before)");
-            pane.loading = !seen;
-            pane.askedAt = Date.now();
-            Ops.listFolder(pane.path, pane.hidden, pane.sortBy, pane.descending, 48, Session.foldersAt);
-            return;
         }
-        pane.loading = false;
-        pane.applyListing(JSON.parse(Fs.list(pane.path, pane.hidden, pane.sortBy, pane.descending, 48, Session.foldersAt)));
+        pane.loading = true;
+        pane.askedAt = Date.now();
+        pane.listingRequest = Ops.listFolder(pane.listingOwner + ":main", pane.path, pane.hidden, pane.sortBy, pane.descending, 48, Session.foldersAt);
     }
     Connections {
         target: Ops
-        function onFolderListed(path, result) {
+        function onFolderListed(id, path, result) {
             // A folder read ahead: kept for when it's opened, then the next.
-            if (path === pane.aheadNow) {
+            if (id === pane.aheadRequest) {
                 pane.aheadNow = "";
                 pane.remember(path, JSON.parse(result));
                 if (Fs.debug()) console.log("files-debug: read ahead " + path);
                 pane.readAhead();
-                if (path !== pane.path) return;
+                return;
             }
-            if (path !== pane.path || !pane.remote) return;
+            if (id !== pane.listingRequest || path !== pane.path) return;
+            pane.listingRequest = -1;
             pane.loading = false;
             const got = Date.now();
             const r = JSON.parse(result);
-            pane.remember(path, r);
+            if (pane.remote) pane.remember(path, r);
             pane.applyListing(r);
-            aheadTimer.restart();
+            if (pane.remote) aheadTimer.restart();
             // WHITEROSE_FILES_DEBUG=1: the window's side of the wait.
             if (Fs.debug()) {
                 const applied = Date.now();
@@ -370,15 +377,19 @@ FocusScope {
         }
     }
     function applyListing(r) {
-        if (!r.ok) { pane.error = r.error; pane.entries = []; return }
+        if (!r.ok) { pane.error = r.error; pane.entries = []; pane.pendingSelection = null; return }
         pane.error = "";
         pane.entries = r.entries;
         pane.stamp = r.stamp;
         // Keep what's still there selected.
         const still = {};
-        for (const e of r.entries) if (pane.selected[e.path]) still[e.path] = true;
+        const wanted = pane.pendingSelection;
+        for (const e of r.entries) if (wanted ? wanted.includes(e.path) : pane.selected[e.path]) still[e.path] = true;
         pane.selected = still;
-        pane.current = Math.min(pane.current, Math.max(0, r.entries.length - 1));
+        const first = wanted ? r.entries.findIndex(e => still[e.path]) : -1;
+        pane.current = first >= 0 ? first : Math.min(pane.current, Math.max(0, r.entries.length - 1));
+        if (first >= 0) pane.anchor = first;
+        pane.pendingSelection = null;
         pane.adapt();
         pane.askGit();
         pane.askCloud();
@@ -394,10 +405,9 @@ FocusScope {
         pane.path = p;
         pane.filter = "";
         pane.selected = {};
-        pane.load();
-        const i = pane.entries.findIndex(e => e.path === from);
-        pane.current = Math.max(0, i);
-        if (i >= 0) { const s = {}; s[from] = true; pane.selected = s; pane.anchor = i }
+        pane.entries = [];
+        pane.current = 0;
+        pane.load([from]);
     }
     function goBack() {
         if (pane.back.length === 0) return;
@@ -407,9 +417,9 @@ FocusScope {
         const from = pane.path;
         pane.path = p;
         pane.selected = {};
-        pane.load();
-        const i = pane.entries.findIndex(e => e.path === from);
-        pane.current = Math.max(0, i);
+        pane.entries = [];
+        pane.current = 0;
+        pane.load([from]);
     }
     function goForward() {
         if (pane.forward.length === 0) return;
@@ -445,12 +455,7 @@ FocusScope {
     }
     // Selects these (after a paste, a rename, a new folder), once listed.
     function selectPaths(paths) {
-        pane.load();
-        const s = {};
-        let first = -1;
-        pane.shownEntries.forEach((e, i) => { if (paths.includes(e.path)) { s[e.path] = true; if (first < 0) first = i } });
-        pane.selected = s;
-        if (first >= 0) { pane.current = first; pane.anchor = first }
+        pane.load(paths);
     }
     function selectAll() {
         const s = {};
@@ -460,7 +465,7 @@ FocusScope {
     onHiddenChanged: pane.load()
     // A new view takes the keys (if this tab is the one showing).
     onModeChanged: if (pane.visible) Qt.callLater(pane.focusView)
-    Component.onCompleted: { pane.applyView(); pane.load() }
+    Component.onCompleted: { pane.listingOwner = Session.listingOwner(); pane.applyView(); pane.load() }
 
     // Something changed in the folder: list it again (checked every 1.5 s
     // while the window is in front; a stat call, nothing more).
@@ -469,7 +474,7 @@ FocusScope {
         repeat: true
         running: pane.visible && Qt.application.state === Qt.ApplicationActive
         onTriggered: {
-            if (pane.searching) return;
+            if (pane.searching || pane.loading) return;
             // A network drive: asked on a thread (onFolderStamped).
             if (pane.remote) { if (!pane.loading) Ops.folderStamp(pane.path); return }
             // Drives come and go (and fill up): looked at again each time.

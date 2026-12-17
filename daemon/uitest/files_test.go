@@ -105,6 +105,25 @@ func TestFilesLargeFolderListing(t *testing.T) {
 			t.Log(line)
 		}
 	}
+	// Async listing must preserve navigation's pending selection. Leaving a
+	// folder selects it in its parent even though the rows arrive later.
+	files.Press("alt+Up")
+	files = files.Retitled("Documents - Files")
+	folder := uitest.Named("large").Role("list item")
+	files.WaitFor(folder)
+	if !uitest.WaitUntil(func() bool { return files.WaitFor(folder).Selected() }) {
+		t.Fatal("returning to the parent lost the selected folder")
+	}
+	files.Press("Return")
+	files = files.Retitled("large - Files")
+	files.WaitFor(uitest.Named("Sample 0000.txt").Role("list item"))
+	// An in-flight refresh must not put the previous folder's rows back
+	// after navigation has moved on.
+	files.Press("F5")
+	files.Press("alt+Up")
+	files = files.Retitled("Documents - Files")
+	files.WaitFor(folder)
+	files.Gone(uitest.Named("Sample 0000.txt").Role("list item"))
 }
 
 // Rename many: select the photos, F2, type a rule; the list shows the new

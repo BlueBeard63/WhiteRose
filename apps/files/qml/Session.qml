@@ -12,6 +12,8 @@ import WhiteRose.Files
 QtObject {
     id: session
     property bool owner: false
+    property int nextListingOwner: 0
+    function listingOwner() { session.nextListingOwner += 1; return String(session.nextListingOwner) }
     // A picker (`--choose`): what's wanted ({mode: open | folder | save,
     // multiple, folder, title, name, filters: [{name, patterns}]}), else
     // null; and the filter shown (its number).

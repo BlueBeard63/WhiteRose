@@ -3,6 +3,8 @@
 //! (one at a time is quicker on one disk), trash and delete go straight
 //! away. `jobs` (JSON) is what the transfer panel shows; a job waiting on a
 //! clash has `conflict` set until `answer` is called.
+// Qt invokable methods use flat parameters; the bridge rejects per-method lint attributes.
+#![allow(clippy::too_many_arguments)]
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -303,23 +305,23 @@ pub mod qobject {
         #[cxx_name = "copyFetched"]
         fn copy_fetched(self: Pin<&mut Ops>, path: QString, result: QString);
 
-        /// A folder on a network drive listed in the background (Fs.list's
-        /// answer, without the window waiting on the server); `folderListed`
-        /// brings it with the request (to drop answers for folders left).
+        /// Any folder listed off the UI thread, with a request id so changing
+        /// path, sort or filters cannot apply a stale result.
         #[qinvokable]
         #[cxx_name = "listFolder"]
         fn list_folder(
             self: &Ops,
+            owner: &QString,
             path: &QString,
             hidden: bool,
             sort: &QString,
             descending: bool,
             icon_size: i32,
             folders: &QString,
-        );
+        ) -> i32;
         #[qsignal]
         #[cxx_name = "folderListed"]
-        fn folder_listed(self: Pin<&mut Ops>, path: QString, result: QString);
+        fn folder_listed(self: Pin<&mut Ops>, id: i32, path: QString, result: QString);
         /// Fs.stamp in the background (a network drive's change check).
         #[qinvokable]
         #[cxx_name = "folderStamp"]
@@ -1132,29 +1134,52 @@ impl qobject::Ops {
 
     pub fn list_folder(
         &self,
+        owner: &QString,
         path: &QString,
         hidden: bool,
         sort: &QString,
         descending: bool,
         icon_size: i32,
         folders: &QString,
-    ) {
+    ) -> i32 {
+        static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (path, sort, folders) = (path.to_string(), sort.to_string(), folders.to_string());
+        let remote = crate::places::is_remote(&path);
+        let failed_path = path.clone();
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
+        let failed_thread = self.qt_thread();
+        if !crate::workers::listings(remote).submit(owner.to_string(), id, move || {
             let r = crate::core::list_value(&path, hidden, &sort, descending, icon_size, &folders)
                 .to_string();
             let _ = thread.queue(move |mut obj| {
-                obj.as_mut()
-                    .folder_listed(QString::from(path.as_str()), QString::from(r.as_str()))
+                obj.as_mut().folder_listed(
+                    id,
+                    QString::from(path.as_str()),
+                    QString::from(r.as_str()),
+                )
             });
-        });
+        }) {
+            let _ = failed_thread.queue(move |mut obj| {
+                obj.as_mut().folder_listed(
+                    id,
+                    QString::from(failed_path.as_str()),
+                    QString::from(
+                        r#"{"ok":false,"error":"Too many folders are loading. Try again"}"#,
+                    ),
+                );
+            });
+        }
+        id
     }
 
     pub fn folder_stamp(&self, path: &QString) {
+        static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = path.to_string();
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
+        let remote = crate::places::is_remote(&path);
+        let _ = crate::workers::listings(remote).submit(format!("stamp:{path}"), id, move || {
             let s = crate::core::stamp_of(&path);
             let _ = thread
                 .queue(move |mut obj| obj.as_mut().folder_stamped(QString::from(path.as_str()), s));
