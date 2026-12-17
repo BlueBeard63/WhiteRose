@@ -293,7 +293,7 @@ var Known = map[string]Key{
 	// Offer pre-releases (alpha, beta) as updates and list them under Releases.
 	"update.prerelease":        {Default: json.RawMessage(`false`), Check: into[bool](nil)},
 	"privacy.clipboardHistory": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"privacy.clipboardKeep":    {Default: json.RawMessage(`50`), Check: into(intRange(1, 200))},
+	"privacy.clipboardKeep":    {Default: json.RawMessage(`10`), Check: into(intRange(1, 200))},
 	"privacy.recentFiles":      {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Mice and touchpads (Settings › Mouse & touchpad; the compositor
 	// applies them through libinput). Speed is libinput's, -1 to 1.

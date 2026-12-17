@@ -65,7 +65,7 @@ Column {
             title: "Copies to keep"
             subtitle: "Older copies drop off once there are this many, so a long history can't slow copying down"
             Choice {
-                value: Daemon.setting("privacy.clipboardKeep", 50)
+                value: Daemon.setting("privacy.clipboardKeep", 10)
                 options: [10, 25, 50, 100, 200].map(n => ({ label: n + " items", value: n }))
                 onPicked: v => Daemon.set("privacy.clipboardKeep", v)
             }

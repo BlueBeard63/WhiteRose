@@ -321,3 +321,31 @@ fn copied_files_are_stored_as_paths() {
         },
     );
 }
+
+#[test]
+fn retaining_a_copy_preserves_rich_and_application_specific_formats() {
+    use smithay::wayland::selection::data_device::current_data_device_selection_userdata;
+    use whiterose_wm::clipboard_capture::Offer;
+    for mimes in [
+        vec!["text/plain", "text/html", "application/x-libreoffice-test"],
+        vec!["text/uri-list", "x-special/gnome-copied-files"],
+    ] {
+        let expected = mimes.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        let mut h = Headless::new(true);
+        h.run(
+            move |conn| {
+                let mut c = Client::connect(&conn);
+                c.open_window();
+                copy(&mut c, &conn, &mimes, b"cut\nfile:///tmp/example.txt\n");
+            },
+            |state, ()| {
+                let owned = current_data_device_selection_userdata(&state.seat).unwrap();
+                let Offer::Data(payloads) = &*owned else { panic!("copy wasn't retained") };
+                for mime in expected {
+                    let bytes = payloads.iter().find(|(m, _)| *m == mime).expect("original MIME type");
+                    assert_eq!(bytes.1, b"cut\nfile:///tmp/example.txt\n", "original bytes, including cut semantics");
+                }
+            },
+        );
+    }
+}

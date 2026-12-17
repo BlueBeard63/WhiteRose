@@ -20,7 +20,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_ENTRIES: usize = 50;
+pub const MAX_ENTRIES: usize = 10;
 pub const MAX_KEEP: usize = 200;
 pub const MAX_TEXT: usize = 256 * 1024;
 pub const MAX_IMAGE: usize = 16 * 1024 * 1024;
@@ -155,7 +155,7 @@ pub struct History {
     /// Newest first.
     pub entries: Vec<Entry>,
     pub next_id: u64,
-    #[serde(skip, default = "default_limit")]
+    #[serde(default = "default_limit")]
     limit: usize,
 }
 
@@ -253,12 +253,17 @@ impl History {
     /// Loads saved history. A missing or corrupt file gives an empty history
     /// (the clipboard must never stop working because of a bad file).
     pub fn from_json(text: &str) -> History {
-        let mut h: History = serde_json::from_str(text).unwrap_or_default();
-        // The saved setting arrives from the daemon shortly after startup.
-        // Don't lose copies belonging to a cap larger than the default.
-        h.entries.truncate(MAX_KEEP);
-        h.next_id = h.next_id.max(h.entries.iter().map(|e| e.id).max().unwrap_or(0));
-        h
+        serde_json::from_str::<History>(text).unwrap_or_default().restored()
+    }
+
+    fn restored(mut self) -> History {
+        // Older histories didn't save their cap. Start those at the new
+        // ten-item default; new histories enforce their saved cap immediately,
+        // without waiting for the daemon to connect.
+        self.limit = self.limit.clamp(1, MAX_KEEP);
+        self.trim();
+        self.next_id = self.next_id.max(self.entries.iter().map(|e| e.id).max().unwrap_or(0));
+        self
     }
 }
 
@@ -442,7 +447,27 @@ pub fn save(dir: &Path, history: &History) -> std::io::Result<()> {
 }
 
 pub fn load(dir: &Path) -> History {
-    std::fs::read_to_string(dir.join("history.json")).map(|t| History::from_json(&t)).unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(dir.join("history.json")) else { return History::default() };
+    // An unreadable/corrupt history is not proof that its images are unused.
+    let Ok(history) = serde_json::from_str::<History>(&text) else { return History::default() };
+    let history = history.restored();
+    // No capture workers exist yet at startup. Remove only WhiteRose's
+    // content-addressed image files that no retained entry references,
+    // including leftovers from interrupted or superseded captures.
+    if let Ok(images) = std::fs::read_dir(dir.join("images")) {
+        for file in images.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some((hash, ext)) = name.split_once('.') else { continue };
+            if hash.len() == 16
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(ext, "png" | "jpg" | "webp" | "gif" | "bmp")
+                && !history.entries.iter().any(|e| image_file(&e.content).as_deref() == Some(&name))
+            {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+    history
 }
 
 #[cfg(test)]
@@ -499,6 +524,36 @@ mod tests {
         assert_eq!(h.entries.len(), MAX_ENTRIES);
         assert_eq!(h.entries[0].content, text(&format!("entry {}", MAX_ENTRIES + 6)), "newest first");
         assert!(!h.entries.iter().any(|e| e.content == text("entry 0")), "oldest evicted");
+    }
+
+    #[test]
+    fn old_saved_history_is_trimmed_to_ten_and_unused_images_are_removed() {
+        let dir = Scratch::new("clipboard-cap");
+        let mut h = History::default();
+        h.set_limit(50);
+        for n in 0..50 {
+            h.add(text(&format!("copy {n}")), n);
+        }
+        let mut old: serde_json::Value = serde_json::from_str(&h.to_json()).unwrap();
+        old.as_object_mut().unwrap().remove("limit");
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("history.json"), old.to_string()).unwrap();
+        let orphan = dir.join("images/0123456789abcdef.png");
+        let unrelated = dir.join("images/notes.txt");
+        std::fs::write(&orphan, b"unused").unwrap();
+        std::fs::write(&unrelated, b"leave alone").unwrap();
+        let restored = load(&dir);
+        assert_eq!(restored.entries.len(), 10);
+        assert_eq!(restored.entries[0].content, text("copy 49"));
+        assert!(!orphan.exists());
+        assert!(unrelated.exists());
+        // An explicitly chosen cap is persisted by newer versions.
+        assert_eq!(History::from_json(&h.to_json()).entries.len(), 50);
+        assert_eq!(History::from_json(&restored.to_json()).entries.len(), 10);
+        std::fs::write(&orphan, b"possibly recoverable").unwrap();
+        std::fs::write(dir.join("history.json"), b"corrupt").unwrap();
+        assert!(load(&dir).entries.is_empty());
+        assert!(orphan.exists(), "corrupt history must not destroy recoverable images");
     }
 
     #[test]

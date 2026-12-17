@@ -205,6 +205,7 @@ pub struct WhiteRose {
     pub clipboard_dir: std::path::PathBuf,
     pub clipboard_tx: smithay::reexports::calloop::channel::Sender<crate::clipboard_capture::Captured>,
     pub clipboard_saver: crate::clipboard_save::Saver,
+    pub clipboard_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Invalidates captures when a newer copy, clear or privacy change arrives.
     pub clipboard_generation: u64,
     pub popups: PopupManager,
@@ -378,6 +379,7 @@ impl WhiteRose {
             clipboard_dir,
             clipboard_tx,
             clipboard_saver: Default::default(),
+            clipboard_reads: Default::default(),
             clipboard_generation: 0,
             popups: PopupManager::default(),
             xwayland,

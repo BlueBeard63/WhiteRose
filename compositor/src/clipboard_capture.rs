@@ -6,8 +6,11 @@ use std::{
     io::Read,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use smithay::wayland::selection::{
@@ -18,7 +21,7 @@ use smithay::wayland::selection::{
 };
 
 use crate::{
-    clipboard::{self, Choice, Content, Entry},
+    clipboard::{self, Choice, Content},
     ipc,
     state::WhiteRose,
 };
@@ -57,12 +60,56 @@ pub struct Captured {
 
 /// How long an app gets to hand over its clipboard data.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_FORMATS: usize = 16;
+const MAX_RETAINED: usize = 32 * 1024 * 1024;
+
+struct ReadPermit(Arc<AtomicUsize>);
+
+impl ReadPermit {
+    fn acquire(reads: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut active = reads.load(Ordering::Acquire);
+        loop {
+            if active >= 2 {
+                return None;
+            }
+            match reads.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(reads.clone())),
+                Err(n) => active = n,
+            }
+        }
+    }
+}
+
+impl Drop for ReadPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Reads at most `limit` bytes; None if the data is larger (not stored) or unreadable.
+#[cfg(test)]
 fn read_capped(mut r: impl Read, limit: usize) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let n = r.by_ref().take(limit as u64 + 1).read_to_end(&mut buf).ok()?;
     (n <= limit).then_some(buf)
+}
+
+fn read_until(mut reader: UnixStream, limit: usize, deadline: Instant) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        reader.set_read_timeout(Some(left)).ok()?;
+        let count = chunk.len().min(limit + 1 - bytes.len());
+        let n = reader.read(&mut chunk[..count]).ok()?;
+        if n == 0 {
+            return Some(bytes);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() > limit {
+            return None;
+        }
+    }
 }
 
 fn ext_for(mime: &str) -> &'static str {
@@ -118,12 +165,27 @@ impl WhiteRose {
             return;
         }
         let Some(choice) = clipboard::choose(&mimes) else { return };
-        let Ok((reader, writer)) = UnixStream::pair() else { return };
-        if reader.set_read_timeout(Some(READ_TIMEOUT)).is_err() {
-            return;
+        let Some(permit) = ReadPermit::acquire(&self.clipboard_reads) else { return };
+        // History is deliberately simplified; the LIVE selection is not.
+        // Retain every offered representation before taking ownership, or
+        // leave the original source alone (HTML, office/design formats, cut).
+        let mut formats = vec![choice.mime().to_string()];
+        for mime in &mimes {
+            if !formats.contains(mime) {
+                formats.push(mime.clone());
+            }
         }
-        if !self.read_clipboard(choice.mime().to_string(), OwnedFd::from(writer)) {
-            return;
+        let retain_all = formats.len() <= MAX_FORMATS;
+        if !retain_all {
+            formats.truncate(1);
+        }
+        let mut readers = Vec::new();
+        for mime in formats {
+            let Ok((reader, writer)) = UnixStream::pair() else { return };
+            if !self.read_clipboard(mime.clone(), OwnedFd::from(writer)) {
+                return;
+            }
+            readers.push((mime, reader));
         }
         // The owning app only starts writing once it receives the request.
         let _ = self.display_handle.flush_clients();
@@ -131,11 +193,29 @@ impl WhiteRose {
         let tx = self.clipboard_tx.clone();
         let images = self.clipboard_images_dir();
         std::thread::spawn(move || {
-            let content = read_capped(reader, choice.limit()).and_then(|d| to_content(&choice, &d, &images));
-            let payloads = content
-                .as_ref()
-                .and_then(|content| clipboard::payloads(&Entry { id: 0, time: 0, content: content.clone() }, &images));
-            let _ = tx.send(Captured { generation, content, payloads });
+            let _permit = permit;
+            let deadline = Instant::now() + READ_TIMEOUT;
+            let mut budget = MAX_RETAINED;
+            let mut content = None;
+            let mut payloads = Vec::new();
+            let mut complete = retain_all;
+            for (i, (mime, reader)) in readers.into_iter().enumerate() {
+                let limit = budget.min(if i == 0 { choice.limit() } else { clipboard::MAX_IMAGE });
+                match read_until(reader, limit, deadline) {
+                    Some(bytes) => {
+                        budget -= bytes.len();
+                        if i == 0 {
+                            content = to_content(&choice, &bytes, &images);
+                        }
+                        payloads.push((mime, bytes));
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(Captured { generation, content, payloads: complete.then_some(payloads) });
         });
     }
 
@@ -316,6 +396,18 @@ mod tests {
     fn reads_within_the_cap_and_rejects_larger() {
         assert_eq!(read_capped(&b"hello"[..], 5), Some(b"hello".to_vec()));
         assert_eq!(read_capped(&b"hello!"[..], 5), None, "over the cap: not stored at all");
+    }
+
+    #[test]
+    fn clipboard_read_workers_are_bounded_and_release_their_slots() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let first = ReadPermit::acquire(&reads).unwrap();
+        let second = ReadPermit::acquire(&reads).unwrap();
+        assert!(ReadPermit::acquire(&reads).is_none());
+        drop(first);
+        assert!(ReadPermit::acquire(&reads).is_some());
+        drop(second);
+        assert_eq!(reads.load(Ordering::Acquire), 0);
     }
 
     #[test]
