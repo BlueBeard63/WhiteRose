@@ -122,3 +122,73 @@ fn toplevel_export_handshake_and_buffer_validation() {
         },
     );
 }
+
+#[test]
+fn preview_queues_are_bounded_and_destroying_frames_releases_capacity() {
+    use whiterose_wm::toplevel_export::{MAX_PENDING, MAX_PENDING_PER_WINDOW};
+    let mut h = Headless::new(true);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (globals, _) = wayland_client::globals::registry_queue_init::<App>(&conn).unwrap();
+        let qh = c.queue.handle();
+        let _m: ZwlrForeignToplevelManagerV1 = globals.bind(&qh, 1..=3, ()).unwrap();
+        let export: hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1 =
+            globals.bind(&qh, 2..=2, ()).unwrap();
+        let buffer = c.shm_buffer(10, 10);
+        let mut windows = Vec::new();
+        let mut frames = Vec::new();
+        let count = MAX_PENDING / MAX_PENDING_PER_WINDOW + 1;
+        for _ in 0..count {
+            c.app.toplevel_configured = false;
+            let (surface, toplevel) = c.open_window();
+            c.attach_buffer(&surface, 10, 10);
+            let handle = c.app.handles.last().unwrap().0.clone();
+            for _ in 0..=MAX_PENDING_PER_WINDOW {
+                let frame = export.capture_toplevel_with_wlr_toplevel_handle(0, &handle, &qh, ());
+                frame.copy(&buffer, 1);
+                frames.push(frame);
+            }
+            windows.push((surface, toplevel));
+            c.queue.roundtrip(&mut c.app).unwrap();
+            assert_eq!(ask.run(|s| s.pending_exports.len()), (windows.len() * MAX_PENDING_PER_WINDOW).min(MAX_PENDING));
+        }
+        let failed = c.app.export_events.iter().filter(|e| *e == "failed").count();
+        assert_eq!(failed, frames.len() - MAX_PENDING);
+        for frame in frames {
+            frame.destroy();
+        }
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert_eq!(ask.run(|s| s.pending_exports.len()), 0);
+        c.app.export_events.clear();
+        let frame = export.capture_toplevel_with_wlr_toplevel_handle(0, &c.app.handles[0].0, &qh, ());
+        frame.copy(&buffer, 1);
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(!c.app.export_events.iter().any(|e| e == "failed"));
+        assert_eq!(ask.run(|s| s.pending_exports.len()), 1);
+    });
+}
+
+#[test]
+fn preview_size_uses_the_windows_monitor_not_the_first_monitor() {
+    let mut h = Headless::new(true);
+    let second = h.add_output("TEST-2", (W, 0));
+    second.change_current_state(None, None, Some(smithay::output::Scale::Fractional(1.5)), None);
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (globals, _) = wayland_client::globals::registry_queue_init::<App>(&conn).unwrap();
+        let qh = c.queue.handle();
+        let _m: ZwlrForeignToplevelManagerV1 = globals.bind(&qh, 1..=3, ()).unwrap();
+        let export: hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1 =
+            globals.bind(&qh, 2..=2, ()).unwrap();
+        let (surface, _) = c.open_window();
+        c.attach_buffer(&surface, 400, 300);
+        ask.run(|s| s.run_action(whiterose_wm::keybind::Action::MoveToOutput(whiterose_wm::layout::Dir::Right)));
+        let _frame = export.capture_toplevel_with_wlr_toplevel_handle(0, &c.app.handles[0].0, &qh, ());
+        c.queue.roundtrip(&mut c.app).unwrap();
+        assert!(
+            c.app.export_events.iter().any(|e| e.starts_with("buffer 600x450 stride 2400")),
+            "{:?}",
+            c.app.export_events
+        );
+    });
+}

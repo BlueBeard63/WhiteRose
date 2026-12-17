@@ -499,7 +499,7 @@ pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
                 window.suspend(false);
                 state.preview_awake.push(window.clone());
             }
-            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+            state.send_preview_frame(&window, output, elapsed);
         }
     }
     {
