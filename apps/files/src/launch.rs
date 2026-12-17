@@ -134,6 +134,20 @@ pub fn terminal_args(terminal: &str, dir: &str) -> Vec<String> {
 
 /// Starts `cmd args` in `dir`, on its own (it outlives Files).
 pub fn spawn(cmd: &str, args: &[String], dir: &str) -> Result<(), String> {
+    let id = Path::new(cmd)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    spawn_app(&id, cmd, args, dir)
+}
+
+pub fn spawn_app(id: &str, cmd: &str, args: &[String], dir: &str) -> Result<(), String> {
+    let argv: Vec<String> = std::iter::once(cmd.to_string())
+        .chain(args.iter().cloned())
+        .collect();
+    if whiterose_kit::compositor::launch(id, &argv, dir)? {
+        return Ok(());
+    }
     let mut c = Command::new(cmd);
     c.args(args)
         .current_dir(dir)
@@ -147,7 +161,11 @@ pub fn spawn(cmd: &str, args: &[String], dir: &str) -> Result<(), String> {
             Ok(())
         });
     }
-    c.spawn().map(|_| ()).map_err(|e| format!("{cmd}: {e}"))
+    let mut child = c.spawn().map_err(|e| format!("{cmd}: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// The git repository `p` is in (the folder holding `.git`), if any.

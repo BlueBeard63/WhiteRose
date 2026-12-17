@@ -483,7 +483,12 @@ pub fn open_with(id: &str, files: &[String], terminal: Option<&str>) -> Result<(
         } else {
             line
         };
-        crate::launch::spawn(&line[0], &line[1..], &dir)?;
+        let id = if e.terminal {
+            line[0].as_str()
+        } else {
+            e.id.trim_end_matches(".desktop")
+        };
+        crate::launch::spawn_app(id, &line[0], &line[1..], &dir)?;
     }
     Ok(())
 }
