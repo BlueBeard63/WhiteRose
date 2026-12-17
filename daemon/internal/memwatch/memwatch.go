@@ -6,7 +6,7 @@
 //
 // Apps are the scopes in the user's app.slice: WhiteRose's own
 // (app-whiterose-<id>-<pid>-<n>.scope, compositor/src/app_scope.rs), and
-// GNOME's and Flatpak's (app-gnome-<id>-<pid>.scope, app-flatpak-<id>-<n>.scope).
+// GNOME's, Flatpak's and Snap's.
 package memwatch
 
 import (
@@ -24,11 +24,31 @@ type App struct {
 	Unit  string `json:"unit"`
 	ID    string `json:"id"` // its app id, as its launcher named it
 	Bytes int64  `json:"bytes"`
+	// Identity of the observed scope, never a reusable path alone.
+	Token string `json:"-"`
 }
 
 // ParseUnit: an app scope's app id ("app-whiterose-org.gnome.Calculator-123-0.scope"
 // → "org.gnome.Calculator"); ok false for anything else (slices, services).
 func ParseUnit(unit string) (id string, ok bool) {
+	if strings.ContainsAny(unit, "/\x00") {
+		return "", false
+	}
+	// snap.<instance>.<app>-<uuid>.scope. Hyphens in app names belong
+	// to the name, not to a launcher/pid suffix. Services are not apps.
+	if rest, snap := strings.CutPrefix(unit, "snap."); snap {
+		rest, scope := strings.CutSuffix(rest, ".scope")
+		instance, app, dot := strings.Cut(rest, ".")
+		if !scope || !dot || instance == "" || len(app) < 38 {
+			return "", false
+		}
+		at := len(app) - 37
+		if app[at] != '-' || !isUUID(app[at+1:]) {
+			return "", false
+		}
+		id = unescape(app[:at])
+		return id, id != ""
+	}
 	// A terminal's tab (Ptyxis: ptyxis-spawn-<uuid>.scope; GNOME Terminal
 	// and Console, through VTE: vte-spawn-<uuid>.scope) is the terminal: a
 	// build run in one is the terminal's work, and is kept like it.
@@ -63,6 +83,22 @@ func ParseUnit(unit string) (id string, ok bool) {
 		id = launcher
 	}
 	return id, id != ""
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+		} else if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func isNumber(s string) bool {

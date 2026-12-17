@@ -1,6 +1,6 @@
 // Island view: memory is running out and one app looks like the cause
 // (whiterosed's memory watcher, cmd/whiterosed/memory.go). Close asks it to
-// close (and makes it after 3 s); Not now leaves it alone for 10 minutes.
+// close without forcing it; Not now leaves it alone for 10 minutes.
 // Or, at critical, the watcher already closed it: what and why, with OK and
 // Report (its crash record, in the report flow).
 // Protected apps (Settings, and the terminal) are never named here.

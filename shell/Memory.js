@@ -23,7 +23,7 @@ function closedText(w, name) {
         : a.reason === "half" ? ", more than half of all memory"
         : ", the most of any app";
     return ["Closed " + name + " to free memory",
-        "Memory had run out and everything was stalling. " + name + " was using " + size(a.bytes ?? 0) + why + ". Anything unsaved in it is lost."];
+        "Memory remained critically low. " + name + " was using " + size(a.bytes ?? 0) + why + ". Anything unsaved in it may be lost."];
 }
 
 // [title, text] for a memory_warning ({ level, app: { id, bytes, growing,
@@ -33,10 +33,13 @@ function warningText(w, name) {
     if (a.reason === "swap")
         return ["Swapping is slowing the desktop",
             "The system is actively using swap and waiting on memory or disk. WhiteRose tries bounded disposable-cache reclaim when safe. Pause heavy background jobs; full but inactive swap does not need clearing."];
+    if (a.reason === "pressure")
+        return ["Memory pressure is slowing the desktop",
+            "No unprotected app is large enough to explain the pressure. Pause heavy background jobs or check virtual machines and containers in Task manager."];
     const used = size(a.bytes ?? 0);
-    const close = "Closing it frees the memory. Anything unsaved in it is lost.";
+    const close = "Closing it may free memory. Save your work first; Close asks the app to exit without forcing it.";
     if (a.reason === "growing" || a.growing)
-        return [name + " is using " + used + " and still growing", "It has grown steadily for 10 minutes, which looks like a memory leak. " + close];
+        return [name + " is using " + used + " and still growing", "It has grown steadily for 10 minutes. This can be normal background work, not necessarily a memory leak. " + close];
     if (a.reason === "half")
         return [name + " is using " + used + ", more than half of memory", close];
     return ["Memory is nearly full", name + " is using the most (" + used + "). " + close];

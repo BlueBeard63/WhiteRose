@@ -381,6 +381,10 @@ func scopeToken(path string) (string, error) {
 	}
 	return fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, st.Ctim.Sec, st.Ctim.Nsec), nil
 }
+
+// ScopeIdentity captures a scope's identity for callers that observe resource
+// use without sampling all processes. End revalidates it before any signal.
+func ScopeIdentity(path string) (string, error) { return scopeToken(path) }
 func (s *Sampler) readOnly(a App) string {
 	if len(a.Processes) == 0 {
 		return "No controllable processes"

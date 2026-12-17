@@ -63,6 +63,14 @@ test("swap pressure warning does not blame an arbitrary app or suggest clearing 
     assert.ok(!text.join(" ").includes("Calculator"));
     assert.ok(!text.join(" ").includes("Anything unsaved"));
 });
+test("unattributed memory pressure does not blame small apps or promise a leak", () => {
+    const text = Mem.warningText({ app: { reason: "pressure" } }, "Calculator");
+    assert.ok(text[1].includes("virtual machines"));
+    assert.ok(!text.join(" ").includes("Calculator"));
+    const growth = Mem.warningText({ app: { reason: "growing", bytes: 2 ** 30 } }, "Firefox");
+    assert.ok(growth[1].includes("not necessarily a memory leak"));
+    assert.ok(growth[1].includes("without forcing"));
+});
 test("drive mount completion only navigates its requesting pane", () => {
     const pane = { path: "/home/me" };
     const pending = { 42: { pane, path: pane.path } };
