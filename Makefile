@@ -168,11 +168,12 @@ release-key:         ## Make the release signing key (once)
 # use your own). Needs `gh` logged in. Add the version's entry first:
 # `make release-notes` shows what will be published.
 RELEASE_REPO ?= $(shell $(project) repo)
+RELEASE_COMMIT := $(shell git rev-parse HEAD)
 release:             ## Build, sign and publish project.yaml's version as a GitHub release
 	@test -n "$(RELEASE_REPO)" || { echo "no repo in $(PROJECT) (repo: owner/name)"; exit 1; }
 	@test -f packaging/release.pub || { echo "no release key yet: make release-key"; exit 1; }
 	@$(project) check
-	@gh release view v$(VERSION) --repo $(RELEASE_REPO) >/dev/null 2>&1 && { echo "v$(VERSION) is already released: change the version in $(PROJECT)"; exit 1; } || true
+	sh packaging/release-check.sh "$(RELEASE_REPO)" "$(VERSION)" "$(RELEASE_COMMIT)"
 	mkdir -p build
 	@if [ -n "$$NOTES" ]; then cp "$$NOTES" build/release-notes.md; else $(project) notes $(VERSION) > $(CURDIR)/build/release-notes.md; fi
 	rm -rf build/packages/* && $(MAKE) package VERSION=$(VERSION)
@@ -181,7 +182,10 @@ release:             ## Build, sign and publish project.yaml's version as a GitH
 	sed -e 's|@VERSION@|$(VERSION)|g' -e 's|@REPO@|$(RELEASE_REPO)|g' -e "s|@PUBKEY@|$$(tr -d '[:space:]' < packaging/release.pub)|g" \
 		packaging/install.sh > build/packages/install.sh
 	cd build/packages && sh install.sh --check
+	# Refuse publication if the source changed while the packages built.
+	sh packaging/release-check.sh "$(RELEASE_REPO)" "$(VERSION)" "$(RELEASE_COMMIT)"
 	gh release create v$(VERSION) --repo $(RELEASE_REPO) --title "WhiteRose $(VERSION)" \
+		--target "$(RELEASE_COMMIT)" \
 		$$($(project) prerelease && echo --prerelease) \
 		--notes-file build/release-notes.md build/packages/*.deb build/packages/*.rpm build/packages/SHA256SUMS build/packages/SHA256SUMS.sig build/packages/install.sh
 
