@@ -42,6 +42,8 @@ Singleton {
     readonly property color text: light ? "#18171A" : "#F4F4F5"
     readonly property color muted: light ? "#6E6C74" : "#8E8E96"
     readonly property color faint: light ? "#A3A1A8" : "#5A5A62"
+    // Readable secondary copy in the approved Settings and dock revision.
+    readonly property color secondaryText: light ? "#6E6C74" : "#A1A1AA"
     // Selected chips and primary buttons: the strongest contrast to bg.
     readonly property color pearl: light ? "#1F1D22" : "#F3E6E8"
     readonly property color grip: light ? "#D9D7D4" : "#3A3A3E"

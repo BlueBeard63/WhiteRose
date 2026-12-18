@@ -71,8 +71,8 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 	seen := map[string]bool{}
 	for {
 		var next *uitest.Node
-		for _, n := range settings.Nodes() {
-			if n.Role == "page tab" && !seen[n.Name] {
+		for _, n := range settings.LaidOut() {
+			if n.Role == "page tab" && n.X >= 0 && n.X < 250 && !seen[n.Name] {
 				next = &n
 				break
 			}
@@ -82,12 +82,22 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 		}
 		seen[next.Name] = true
 		tab := uitest.Named(next.Name).Role("page tab")
-		settings.Click(tab)
+		// Reach clipped entries through the visible search control. Qt's
+		// accessibility coordinates can put an offscreen tab behind the
+		// sticky footer; those aren't safe pointer targets.
+		search := uitest.Named("Search settings").Role("text")
+		settings.Click(search)
+		settings.Press("ctrl+a")
+		settings.Type(next.Name)
+		settings.Press("Return")
 		if !uitest.WaitUntil(func() bool { n, _ := settings.Lookup(tab); return n.Selected() }) {
 			t.Errorf("%s: its tab didn't open", next.Name)
 			continue
 		}
 		visit(next.Name)
+		settings.Click(search)
+		settings.Press("ctrl+a")
+		settings.Press("BackSpace")
 	}
 }
 

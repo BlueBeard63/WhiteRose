@@ -29,7 +29,7 @@ Item {
         visible: text !== ""
         text: root.subtitle
         wrapMode: Text.Wrap
-        color: Theme.muted
+        color: Theme.secondaryText
         font { family: Theme.font; pointSize: Theme.pt(12) }
     }
     Row {

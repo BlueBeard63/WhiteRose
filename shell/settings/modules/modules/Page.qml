@@ -2,6 +2,7 @@
 // loaded only while it's open. Core pages can't be turned off; others can.
 // Installed modules (~/.local/share/whiterose/modules) show up here too.
 import QtQuick
+import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs
@@ -14,6 +15,18 @@ Column {
     readonly property var modules: SettingsState.modules
     readonly property var disabled: Daemon.setting("settings.modules.disabled", [])
     readonly property int core: modules.filter(m => m.core).length
+    property var expanded: ({})
+    property var loaded: ({})
+    function setLoaded(id, ready) {
+        const next = Object.assign({}, loaded);
+        if (ready) next[id] = true; else delete next[id];
+        loaded = next;
+    }
+    function expand(id) {
+        const next = Object.assign({}, expanded);
+        if (next[id]) delete next[id]; else next[id] = true;
+        expanded = next;
+    }
 
     // This process's memory (the whole Settings app).
     FileView { id: status; path: "/proc/self/status"; blockLoading: true }
@@ -26,29 +39,29 @@ Column {
         Daemon.set("settings.modules.disabled", on ? page.disabled.filter(d => d !== id) : [...page.disabled, id]);
     }
 
-    PageHeader { title: "Modules"; subtitle: "Every settings page is a module. A page loads when you open it and unloads when you close it." }
+    PageHeader { title: "Modules"; subtitle: "Expand a module to adjust it here, without opening another page." }
 
     // Narrow (a tiled window): one figure per row.
     readonly property bool narrow: width < 560
     Flow {
         width: parent.width
-        spacing: 10
+        spacing: 12
         Repeater {
             model: [
                 ["Installed", String(page.modules.length), page.core + " core · " + (page.modules.length - page.core) + " optional"],
-                ["Loaded now", "1", SettingsState.current?.name ?? ""],
-                ["Settings memory", Math.round(page.rssKb / 1024) + " MB", "Closed pages use none"],
+                ["Loaded now", String(1 + Object.keys(page.loaded).length), ["Modules"].concat(page.modules.filter(m => page.loaded[m.id]).map(m => m.name)).join(", ")],
+                ["Settings memory", Math.round(page.rssKb / 1024) + " MB", "Collapsed sections stay unloaded"],
             ]
             delegate: Rectangle {
                 required property var modelData
-                width: page.narrow ? page.width : (page.width - 20) / 3; height: 76; radius: 16
+                width: page.narrow ? page.width : (page.width - 24) / 3; height: 90; radius: 16
                 color: Theme.surface1
                 Column {
                     x: 14; anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
                     Text { text: modelData[0]; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
                     Text { text: modelData[1]; color: Theme.text; font { family: Theme.mono; pointSize: Theme.pt(18); weight: Font.Medium } }
-                    Text { text: modelData[2]; color: Theme.faint; font { family: Theme.font; pointSize: Theme.pt(10.5) } }
+                    Text { width: parent.parent.width - 28; elide: Text.ElideRight; text: modelData[2]; color: Theme.secondaryText; font { family: Theme.font; pointSize: Theme.pt(10.5) } }
                 }
             }
         }
@@ -58,20 +71,26 @@ Column {
     Card {
         Repeater {
             model: page.modules
-            delegate: Item {
+            delegate: Column {
                 id: mod
                 required property var modelData
                 required property int index
                 readonly property bool on: modelData.core || !page.disabled.includes(modelData.id)
-                width: parent.width; height: 56
-                opacity: on ? 1 : 0.5
+                readonly property bool expanded: !!page.expanded[modelData.id] && on
+                // Don't discard an uncommitted display edit by collapsing it.
+                readonly property bool pending: body.item?.dirty === true || body.item?.trying === true
+                width: parent.width
                 Rectangle { visible: mod.index > 0; width: parent.width; height: 1; color: Theme.surface2 }
+                Rectangle {
+                id: header
+                width: parent.width; height: page.width < 480 ? 78 : 56
+                color: mod.expanded ? Theme.tint(0.04) : "transparent"
                 Rectangle {
                     id: modIcon
                     x: 14; anchors.verticalCenter: parent.verticalCenter
                     width: 30; height: 30; radius: 9
                     color: Theme.surface2
-                    Icon { anchors.centerIn: parent; name: mod.modelData.icon; size: 15; color: Theme.text }
+                    Icon { anchors.centerIn: parent; name: mod.modelData.icon; size: 16; color: Theme.text }
                 }
                 Column {
                     // Up to its status and switch: the description is cut short there.
@@ -84,21 +103,22 @@ Column {
                         Text { text: mod.modelData.name; color: Theme.text; font { family: Theme.font; pointSize: Theme.pt(13); weight: Font.Medium } }
                         Badge { visible: mod.modelData.core; text: "core" }
                         Badge { visible: !mod.modelData.builtin; text: "installed" }
-                        Text { text: "v" + (mod.modelData.version ?? "?"); color: Theme.faint; anchors.verticalCenter: parent.verticalCenter; font { family: Theme.mono; pointSize: Theme.pt(10) } }
+                        Text { text: "v" + (mod.modelData.version ?? "?"); color: Theme.secondaryText; anchors.verticalCenter: parent.verticalCenter; font { family: Theme.mono; pointSize: Theme.pt(10) } }
                     }
-                    Text { width: parent.width; elide: Text.ElideRight; text: mod.modelData.description ?? ""; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11) } }
+                    Text { width: parent.width; elide: Text.ElideRight; text: mod.modelData.description ?? ""; color: Theme.secondaryText; font { family: Theme.font; pointSize: Theme.pt(11) } }
                 }
                 Row {
                     id: modState
                     anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
                     spacing: 12
                     Row {
+                        visible: page.width >= 560
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 5
                         Rectangle { visible: SettingsState.page === mod.modelData.id; width: 6; height: 6; radius: 3; color: Theme.rose; anchors.verticalCenter: parent.verticalCenter }
                         Text {
-                            text: !mod.on ? "disabled" : SettingsState.page === mod.modelData.id ? "loaded" : "idle"
-                            color: Theme.faint; font { family: Theme.mono; pointSize: Theme.pt(10.5) }
+                            text: !mod.on ? "disabled" : mod.expanded || SettingsState.page === mod.modelData.id ? "loaded" : "idle"
+                            color: Theme.secondaryText; font { family: Theme.mono; pointSize: Theme.pt(10.5) }
                         }
                     }
                     Toggle {
@@ -107,6 +127,43 @@ Column {
                         enabled: !mod.modelData.core
                         onToggled: on => page.toggle(mod.modelData.id, on)
                     }
+                    Button {
+                        text: "…"
+                        label: "Options for " + mod.modelData.name
+                        kind: "ghost"
+                        width: 28
+                        onClicked: moduleMenu.open()
+                        Controls.Menu {
+                            id: moduleMenu
+                            y: parent.height
+                            Controls.MenuItem { text: "Open full page"; enabled: !mod.pending; onTriggered: SettingsState.open(mod.modelData.id) }
+                        }
+                    }
+                    Button {
+                        visible: mod.modelData.id !== "modules"
+                        width: 32
+                        icon: mod.expanded ? "chevUp" : "chevDown"
+                        label: (mod.expanded ? "Collapse " : "Expand ") + mod.modelData.name
+                        Accessible.description: mod.pending ? "Apply or revert changes before collapsing" : mod.expanded ? "Expanded" : "Collapsed"
+                        kind: "ghost"
+                        enabled: mod.on && !mod.pending
+                        onClicked: page.expand(mod.modelData.id)
+                    }
+                }
+                }
+                Loader {
+                    id: body
+                    width: parent.width
+                    active: mod.expanded
+                    source: active ? "file://" + mod.modelData.dir + "/Page.qml" : ""
+                    onLoaded: if ("embedded" in item) item.embedded = true
+                    onStatusChanged: page.setLoaded(mod.modelData.id, status === Loader.Ready)
+                }
+                Loader {
+                    width: parent.width
+                    height: visible ? 54 : 0
+                    visible: body.active && sourceComponent !== null && (mod.modelData.id !== "displays" || mod.pending)
+                    sourceComponent: body.item?.footer ?? null
                 }
             }
         }

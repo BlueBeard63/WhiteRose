@@ -48,9 +48,13 @@ sudo dnf install ./whiterose-core-*.x86_64.rpm ./whiterose-*.x86_64.rpm
 
 **Settings.** One module per page, with search across every setting: displays (monitors known by their EDID, not the port), appearance, keyboard and shortcuts (every one remappable), network, Bluetooth, sound, power, users and fingerprints, privacy, apps and updates.
 
+New profiles bind only **Super** (launcher), **Super+L** (lock), hardware media/volume/microphone/brightness keys and emergency console switching. Optional global actions start unassigned; app-owned shortcuts are unchanged. Upgrades preserve existing bindings. **Keyboard & shortcuts → Reset to defaults…** asks before restoring the minimal defaults and removing custom and scratchpad bindings; it keeps their command definitions and app shortcuts. The Modules page expands related controls in place and unloads collapsed sections.
+
+The shortcut list shows assigned actions only. **Add shortcut** offers unassigned built-in actions and saved commands, or **Terminal command…** to define a custom command and record its keys. Custom commands run through `/bin/sh -c`, supporting quoted arguments, environment variables and pipes.
+
 **Files and Notepad.** A file manager with tabs, dual panes, indexed search, tags, network shares, cloud drives and no dialogs ([everything it does](apps/files/FEATURES.md)), and a plain-text and code editor.
 
-**Recovery and memory pressure.** Updates are signed, installed beside the running version and switched behind a health check, with your settings put back if the new one doesn't come up. Memory protection warns by default; automatic closure is opt-in, excludes known terminals and protected apps, and uses identity-checked app scopes. It reduces risk, but cannot guarantee survival of a system-wide out-of-memory event. Crashes are recorded, and reporting one takes a key press (SUPER+SHIFT+B).
+**Recovery and memory pressure.** Updates are signed, installed beside the running version and switched behind a health check, with your settings put back if the new one doesn't come up. Memory protection warns by default; automatic closure is opt-in, excludes known terminals and protected apps, and uses identity-checked app scopes. It reduces risk, but cannot guarantee survival of a system-wide out-of-memory event. Crashes are recorded; assign **Snapshot for a bug report** in Keyboard & shortcuts to capture a report by key.
 
 ## Screenshots
 

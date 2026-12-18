@@ -2,7 +2,7 @@
   "id": "dock",
   "name": "Dock",
   "description": "Pinned apps and their order",
-  "icon": "grid",
+  "icon": "panelBottom",
   "category": "desktop",
   "order": 12,
   "version": "1.0.0",

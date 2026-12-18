@@ -6,6 +6,7 @@
 // settings/modules or installed in ~/.local/share/whiterose/modules); only
 // the open page is loaded.
 import QtQuick
+import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Widgets
 import qs
@@ -13,7 +14,7 @@ import qs
 FloatingWindow {
     id: win
     title: "Settings"
-    implicitWidth: 1100
+    implicitWidth: 1120
     implicitHeight: 720
     color: "transparent"
 
@@ -38,10 +39,11 @@ FloatingWindow {
     // ---- narrow: the rail, and the sidebar over the page --------------------------
     readonly property bool narrow: width < 900
     property bool drawerOpen: false
+    onDrawerOpenChanged: if (!drawerOpen && narrow) menuToggle.forceActiveFocus()
     onNarrowChanged: drawerOpen = false
     function openDrawer(searching) {
         win.drawerOpen = true;
-        if (searching) search.forceActiveFocus();
+        search.forceActiveFocus();
     }
     Connections {
         target: SettingsState
@@ -53,6 +55,7 @@ FloatingWindow {
     readonly property int pad: scroller.width < 560 ? 16 : 28
     // Where the page starts: right of the sidebar, or of the rail.
     readonly property Item navEdge: narrow ? rail : sidebar
+    readonly property bool globalStripOpen: !!(SettingsState.asking?.strip && SettingsState.asking?.isOpen && !SettingsState.asking?.inlineHost)
 
     // ---- layout ----------------------------------------------------------------
     // Rounded and frameless (Figma): the app draws its own window.
@@ -69,6 +72,7 @@ FloatingWindow {
         // accessibility tree) while not.
         x: !win.narrow || win.drawerOpen ? 0 : -width
         visible: !win.narrow || win.drawerOpen || slide.running
+        enabled: !win.narrow || win.drawerOpen
         z: win.narrow ? 20 : 0
         Behavior on x { NumberAnimation { id: slide; duration: Theme.fastAnim; easing.type: Easing.OutCubic } }
         // Its shadow over the page.
@@ -85,6 +89,7 @@ FloatingWindow {
 
         // The window's title, in the strip that moves it.
         Text {
+            visible: false
             x: 18; y: 13
             text: "Settings"
             color: Theme.muted
@@ -99,7 +104,7 @@ FloatingWindow {
 
         Rectangle {
             id: searchBox
-            x: 12; y: 42
+            x: 12; y: 30
             width: parent.width - 24; height: 34; radius: 10
             color: Theme.surface1
             Icon { x: 11; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 14; color: Theme.muted }
@@ -114,6 +119,14 @@ FloatingWindow {
                 onTextChanged: win.query = text
                 Keys.onEscapePressed: text = ""
                 Keys.onReturnPressed: {
+                    const q = win.query.trim().toLowerCase();
+                    const exact = SettingsState.enabled.find(m => m.name.toLowerCase() === q);
+                    if (exact) { SettingsState.open(exact.id); return; }
+                    const owner = SettingsState.enabled.find(m => (m.pages ?? []).some(p => p.name.toLowerCase() === q));
+                    if (owner) {
+                        SettingsState.open(owner.id + "/" + owner.pages.find(p => p.name.toLowerCase() === q).id);
+                        return;
+                    }
                     const first = SettingsState.enabled.find(m => win.matches(m));
                     if (!first) return;
                     const sub = (first.pages ?? []).find(p => win.subMatches(p));
@@ -123,7 +136,7 @@ FloatingWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     visible: search.text === ""
                     text: "Search settings"
-                    color: Theme.faint
+                    color: Theme.secondaryText
                     font: search.font
                 }
             }
@@ -138,7 +151,7 @@ FloatingWindow {
 
         Flickable {
             id: navFlick
-            anchors { top: searchBox.bottom; topMargin: 14; bottom: footer.top; bottomMargin: 8; left: parent.left; right: parent.right }
+            anchors { top: searchBox.bottom; topMargin: 16; bottom: footer.top; bottomMargin: 16; left: parent.left; right: parent.right }
             // Scrolls `item` (in the list) fully into sight.
             function reveal(item) {
                 const y = item.mapToItem(navCol, 0, 0).y;
@@ -148,6 +161,7 @@ FloatingWindow {
             contentHeight: navCol.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: ScrollCue {}
             Column {
                 id: navCol
                 x: 12; width: parent.width - 24
@@ -166,7 +180,7 @@ FloatingWindow {
                             Text {
                                 x: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 6
                                 text: group.modelData.label
-                                color: Theme.faint
+                                color: Theme.secondaryText
                                 font { family: Theme.font; pointSize: Theme.pt(10.5); weight: Font.Medium; letterSpacing: 0.8; capitalization: Font.AllUppercase }
                             }
                         }
@@ -196,7 +210,7 @@ FloatingWindow {
 
         Column {
             id: footer
-            anchors { bottom: parent.bottom; bottomMargin: 14; left: parent.left; leftMargin: 12; right: parent.right; rightMargin: 12 }
+            anchors { bottom: parent.bottom; bottomMargin: 10; left: parent.left; leftMargin: 12; right: parent.right; rightMargin: 12 }
             spacing: 2
             Rectangle { width: parent.width; height: 1; color: Theme.surface1 }
             Item { width: 1; height: 6 }
@@ -235,7 +249,7 @@ FloatingWindow {
             id: railTop
             x: 12; y: 40
             spacing: 2
-            RailButton { icon: "panelLeft"; label: "Menu"; onActivated: win.openDrawer(false) }
+            RailButton { id: menuToggle; icon: "panelLeft"; label: "Menu"; onActivated: win.openDrawer(false) }
             RailButton { icon: "search"; label: "Search settings"; onActivated: win.openDrawer(true) }
         }
         Flickable {
@@ -243,6 +257,7 @@ FloatingWindow {
             contentHeight: railCol.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: ScrollCue {}
             Column {
                 id: railCol
                 x: 12
@@ -308,6 +323,10 @@ FloatingWindow {
         property bool tab: false
         property bool on: false
         signal activated()
+        activeFocusOnTab: visible && enabled
+        Keys.onReturnPressed: activated()
+        Keys.onSpacePressed: activated()
+        border { width: activeFocus ? 2 : 0; color: Theme.pearl }
         Accessible.role: tab ? Accessible.PageTab : Accessible.Button
         Accessible.name: label
         Accessible.selected: on
@@ -323,17 +342,24 @@ FloatingWindow {
         id: nav
         property var module
         readonly property bool on: SettingsState.page === module.id && SettingsState.sub === ""
+        activeFocusOnTab: visible && enabled
+        Keys.onReturnPressed: SettingsState.open(module.id)
+        Keys.onSpacePressed: SettingsState.open(module.id)
+        onActiveFocusChanged: if (activeFocus && module.category !== "footer") navFlick.reveal(nav)
+        border { width: activeFocus ? 2 : 0; color: Theme.pearl }
         Accessible.role: Accessible.PageTab
         Accessible.name: module.name
         Accessible.selected: on
         Accessible.onPressAction: SettingsState.open(module.id)
         width: parent?.width ?? 0
-        height: 34
+        height: 32
         radius: 9
         color: on ? Theme.surface2 : navMouse.containsMouse ? Theme.surface1 : "transparent"
         // (One of its sub-pages open: its icon stays lit.)
         readonly property bool within: SettingsState.page === module.id
-        Icon { x: 9; anchors.verticalCenter: parent.verticalCenter; name: nav.module.icon; size: 15; color: nav.within ? Theme.rose : Theme.muted }
+        onWithinChanged: if (within && module.category !== "footer") Qt.callLater(() => navFlick.reveal(nav))
+        Component.onCompleted: if (within && module.category !== "footer") Qt.callLater(() => navFlick.reveal(nav))
+        Icon { x: 9; anchors.verticalCenter: parent.verticalCenter; name: nav.module.icon; size: 16; color: nav.within ? Theme.pearl : Theme.muted }
         Text {
             x: 36; anchors.verticalCenter: parent.verticalCenter
             text: nav.module.name
@@ -355,6 +381,13 @@ FloatingWindow {
         property var module
         property var pageInfo
         readonly property bool on: SettingsState.page === module.id && SettingsState.sub === pageInfo.id
+        onOnChanged: if (on) Qt.callLater(() => navFlick.reveal(subnav))
+        Component.onCompleted: if (on) Qt.callLater(() => navFlick.reveal(subnav))
+        activeFocusOnTab: visible && enabled
+        Keys.onReturnPressed: SettingsState.open(module.id + "/" + pageInfo.id)
+        Keys.onSpacePressed: SettingsState.open(module.id + "/" + pageInfo.id)
+        onActiveFocusChanged: if (activeFocus) navFlick.reveal(subnav)
+        border { width: activeFocus ? 2 : 0; color: Theme.pearl }
         Accessible.role: Accessible.PageTab
         Accessible.name: pageInfo.name
         Accessible.selected: on
@@ -386,10 +419,11 @@ FloatingWindow {
         id: scroller
         // Starts below the window buttons, so the page scrolls away under
         // that strip instead of under the buttons.
-        anchors { left: win.navEdge.right; right: parent.right; top: SettingsState.asking?.strip && SettingsState.asking?.isOpen ? stripHost.bottom : parent.top; topMargin: SettingsState.asking?.strip && SettingsState.asking?.isOpen ? 4 : 36; bottom: footerBar.visible ? footerBar.top : parent.bottom }
+        anchors { left: win.navEdge.right; right: parent.right; top: win.globalStripOpen ? stripHost.bottom : parent.top; topMargin: win.globalStripOpen ? 4 : 36; bottom: footerBar.visible ? footerBar.top : parent.bottom }
         contentHeight: pageLoader.height + 50
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        Controls.ScrollBar.vertical: ScrollCue {}
         Loader {
             id: pageLoader
             // (The page area starts below the window buttons.)
@@ -398,6 +432,25 @@ FloatingWindow {
             source: SettingsState.current ? "file://" + SettingsState.current.dir + "/" + (SettingsState.currentSub?.file ?? "Page.qml") : ""
             onSourceChanged: scroller.contentY = 0
             onStatusChanged: if (status === Loader.Error) console.warn("settings: page failed to load:", source)
+        }
+    }
+    Connections {
+        target: scroller.Window.window
+        function onActiveFocusItemChanged() {
+            const item = scroller.Window.window?.activeFocusItem;
+            // Focus can move while a loader/positioner is still laying out.
+            // Reveal its settled position, not a transient y=0.
+            Qt.callLater(() => {
+                if (!item || scroller.Window.window?.activeFocusItem !== item) return;
+                let ancestor = item;
+                while (ancestor && ancestor !== pageLoader) ancestor = ancestor.parent;
+                if (!ancestor) return;
+                const top = item.mapToItem(pageLoader, 0, 0).y + pageLoader.y;
+                const bottom = top + item.height;
+                if (top < scroller.contentY + 8) scroller.contentY = Math.max(0, top - 8);
+                else if (bottom > scroller.contentY + scroller.height - 8)
+                    scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height, bottom - scroller.height + 8));
+            });
         }
     }
     Rectangle {
