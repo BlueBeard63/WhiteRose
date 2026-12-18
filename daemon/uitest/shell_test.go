@@ -86,7 +86,7 @@ func TestBarLayoutButtonCyclesTheLayout(t *testing.T) {
 // SUPER+Z opens the snap layouts for the focused window (the left half
 // chosen to start with); clicking the first third puts the window there.
 func TestSnapPickerPutsTheWindowInACell(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	dir := filepath.Join(s.Home, "snap")
 	os.MkdirAll(dir, 0o755)
 	files := s.Open(filesBinary(s)+" "+dir, "snap - Files")
@@ -160,7 +160,7 @@ func TestScreenshotToastDeletes(t *testing.T) {
 
 // SUPER+V shows the clipboard history in the island; again, it goes.
 func TestSuperVShowsTheClipboard(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	tab := uitest.Named("Clipboard").Role("page tab")
 	bar.Press("super+v")
@@ -175,7 +175,7 @@ func TestSuperVShowsTheClipboard(t *testing.T) {
 // tasks (written "[]" or "- [ ]" too), Tab shows the checklist, clicking one
 // ticks it, and Tab writes again.
 func TestNoteWritesAndTicksTasks(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.Press("super+shift+n")
 	field := uitest.Named("Note").Role("text")
@@ -195,7 +195,7 @@ func TestNoteWritesAndTicksTasks(t *testing.T) {
 
 // The Note module turned off (Settings › Modules): its key opens nothing.
 func TestNoteModuleOff(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"settings.modules.disabled": []string{"note"}}})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{"settings.modules.disabled": []string{"note"}}})
 	bar := s.Bar()
 	bar.Press("super+shift+n")
 	time.Sleep(time.Second)
@@ -223,7 +223,7 @@ func agenda(t *testing.T, more map[string]any) (*uitest.Session, string) {
 	for k, v := range more {
 		settings[k] = v
 	}
-	return uitest.Start(t, uitest.Options{Shell: true, Settings: settings}), "now · until " + end.Format("15:04") + " · Work"
+	return uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: settings}), "now · until " + end.Format("15:04") + " · Work"
 }
 
 // The clock opens today's agenda (the event on now, until when);
@@ -328,7 +328,7 @@ func TestSuperLLocksWithTheLockScreen(t *testing.T) {
 // SUPER+K shows the shortcut sheet in the island, each shortcut on the
 // keys it's on now and the bound touchpad gestures; Esc closes it.
 func TestSuperKShowsTheShortcutSheet(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.Press("super+k")
 	bar.WaitFor(uitest.Named("Keyboard shortcuts"))
@@ -372,7 +372,7 @@ func TestKeyringPromptOpensTheKeyring(t *testing.T) {
 
 // Not now closes the prompt, and it isn't asked again this login.
 func TestKeyringPromptNotNowAsksNoMore(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	s.LockedKeyring("right horse")
 	bar := s.Bar()
 	title := uitest.Named("Your keyring is locked")
@@ -429,7 +429,7 @@ func TestProfilePictureShowsTheFace(t *testing.T) {
 // the workspace; cycling back to the default drops the workspace's own
 // layout, so it follows Settings again.
 func TestSuperTSaysTheLayoutAndBackToDefaultForgetsIt(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.WaitFor(uitest.Named("Layout").Role("push button").Described("Floating"))
 	bar.Press("super+t")
@@ -460,7 +460,7 @@ func TestSuperTSaysTheLayoutAndBackToDefaultForgetsIt(t *testing.T) {
 // search. Typing a window's name lists it under Windows; Enter goes to
 // it and closes the overview.
 func TestOverviewSearchGoesToAWindow(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	for _, d := range []string{"alpha", "beta"} {
 		os.MkdirAll(filepath.Join(s.Home, d), 0o755)
 	}
@@ -491,7 +491,7 @@ func TestOverviewSearchGoesToAWindow(t *testing.T) {
 // The niri-style overview has no search: Enter goes back to the
 // workspace in the middle (the compositor's, as are the arrows).
 func TestNiriOverviewEnterGoesBack(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"overview.style": "niri"}})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{"overview.style": "niri"}})
 	os.MkdirAll(filepath.Join(s.Home, "alpha"), 0o755)
 	s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
 	s.Press("super+w")
@@ -571,7 +571,7 @@ func TestWorkspaceStripMovesAWindow(t *testing.T) {
 // Activities: the bar shows the current one's name, and SUPER+SHIFT+A
 // (let go at once: the next one chosen) switches to the next.
 func TestActivitiesSwitchWithTheKey(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
 		"activities.enabled": true,
 		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
 	}})
@@ -596,7 +596,7 @@ func TestActivitiesSwitchWithTheKey(t *testing.T) {
 // asks for the same): move the window to a workspace, put it on every
 // activity, close it.
 func TestWindowMenu(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
 		"activities.enabled": true,
 		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
 	}})
@@ -645,7 +645,7 @@ func TestWindowMenu(t *testing.T) {
 // recently-used.xbel) is tagged Home's by the daemon; the launcher lists
 // it there, not in Main.
 func TestRecentFilesPerActivity(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
 		"activities.enabled": true,
 		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
 		"activities.current": "home",

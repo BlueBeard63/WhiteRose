@@ -71,7 +71,7 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 	seen := map[string]bool{}
 	for {
 		var next *uitest.Node
-		for _, n := range settings.LaidOut() {
+		for _, n := range settings.Nodes() {
 			if n.Role == "page tab" && !seen[n.Name] {
 				next = &n
 				break
@@ -82,7 +82,7 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 		}
 		seen[next.Name] = true
 		tab := uitest.Named(next.Name).Role("page tab")
-		settings.Activate(tab)
+		settings.Click(tab)
 		if !uitest.WaitUntil(func() bool { n, _ := settings.Lookup(tab); return n.Selected() }) {
 			t.Errorf("%s: its tab didn't open", next.Name)
 			continue
@@ -125,7 +125,7 @@ func settingsQuits(t *testing.T, s *uitest.Session) {
 // Closed from outside (SUPER+Q), Settings quits, so opening it again (from
 // the launcher) brings a window back instead of finding a windowless one.
 func TestSettingsOpensAgainAfterSuperQ(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{})
+	s := uitest.Start(t, uitest.Options{LegacyShortcuts: true})
 	settings := s.Settings("")
 	settings.Press("super+q")
 	settings.Closed()

@@ -66,7 +66,11 @@ impl Headless {
         runtime_dir();
         let mut event_loop = EventLoop::try_new().unwrap();
         let display: Display<WhiteRose> = Display::new().unwrap();
-        let mut state = WhiteRose::new(&mut event_loop, display, Bindings::defaults("true"));
+        // Window-management feature tests configure their shortcuts explicitly.
+        // This is also the frozen snapshot used to preserve upgraded profiles.
+        let keys = serde_json::from_str(include_str!("../../../daemon/internal/store/legacy-shortcuts.json")).unwrap();
+        let mut state = WhiteRose::new(&mut event_loop, display, Bindings::build("true", &keys, &[]).0);
+        state.keyboard.overrides = keys;
         // Each test compositor gets its own, empty clipboard history folder.
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

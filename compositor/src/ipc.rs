@@ -464,6 +464,7 @@ impl Request {
 pub fn action_name(action: &Action) -> Option<&'static str> {
     Some(match action {
         Action::AppLauncher => "app_launcher",
+        Action::Dock => "dock",
         Action::QuickSettings => "quick_settings",
         Action::Lock => "lock",
         Action::IdentifyOutputs => "identify_outputs",
@@ -1095,6 +1096,7 @@ mod tests {
     fn every_shell_action_has_a_wire_name_and_others_do_not() {
         let shell = [
             Action::AppLauncher,
+            Action::Dock,
             Action::QuickSettings,
             Action::Lock,
             Action::IdentifyOutputs,

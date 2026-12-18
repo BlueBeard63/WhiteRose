@@ -118,7 +118,7 @@ fn shell_ipc_round_trip() {
         let shortcuts = shell.recv();
         assert_eq!(shortcuts["event"], "shortcuts", "Keyboard & shortcuts learns the shortcuts");
         let close = shortcuts["shortcuts"].as_array().unwrap().iter().find(|s| s["id"] == "close-window").unwrap();
-        assert_eq!(close["keys"], serde_json::json!(["SUPER+Q"]));
+        assert_eq!(close["keys"], serde_json::json!([]), "a fresh profile leaves closing windows unassigned");
         assert_eq!(shell.recv()["event"], "keyboard", "and the keyboard layouts");
         assert_eq!(shell.recv()["event"], "activities", "and the activities");
 

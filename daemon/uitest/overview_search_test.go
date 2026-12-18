@@ -17,7 +17,7 @@ func TestSuperInOverviewFocusesItsSearchNotTheIsland(t *testing.T) {
 					name = "overview"
 				}
 				t.Run(name, func(t *testing.T) {
-					s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+					s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
 						"overview.style": style, "overview.superTap": superTap,
 					}})
 					bar := s.Bar()

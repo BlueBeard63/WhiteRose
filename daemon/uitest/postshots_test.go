@@ -67,7 +67,7 @@ func TestPostShots(t *testing.T) {
 
 	// 3. The overview with a few windows open (SUPER+W): the month's headline.
 	t.Run("overview", func(t *testing.T) {
-		s := uitest.Start(t, uitest.Options{Shell: true, Settings: look(nil)})
+		s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: look(nil)})
 		for _, name := range []string{"Documents", "Pictures", "Downloads"} {
 			dir := filepath.Join(s.Home, name)
 			os.MkdirAll(dir, 0o755)

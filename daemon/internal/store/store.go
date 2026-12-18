@@ -43,6 +43,7 @@ var schema = []string{
 	`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL)`,
 	`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	`CREATE TABLE secrets (id TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+	`INSERT INTO meta (key, value) VALUES ('shortcuts.defaults', 'minimal-v2')`,
 }
 
 // DefaultPath is $XDG_DATA_HOME/whiterose/settings.db.
@@ -89,6 +90,15 @@ func (s *Store) migrate() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
+		}
+		// Only profiles from an older schema inherit the old defaults.
+		// A fresh database passes through the same migrations, but starts
+		// minimal. The snapshot and version bump commit together.
+		if i == 3 && v > 0 {
+			if err := preserveShortcuts(tx); err != nil {
+				tx.Rollback()
+				return err
+			}
 		}
 		if _, err := tx.Exec(schema[i]); err != nil {
 			tx.Rollback()

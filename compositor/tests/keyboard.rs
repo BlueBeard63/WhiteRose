@@ -59,6 +59,29 @@ fn super_tap_forwards_release_before_focus_changes_and_typing_still_works() {
 }
 
 #[test]
+fn minimal_defaults_forward_optional_global_chords_to_clients() {
+    let mut h = Headless::new(true);
+    h.state.keyboard.overrides.clear();
+    h.state.apply_shortcuts();
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        let _keyboard = c.seat.get_keyboard(&c.queue.handle(), ());
+        c.open_window();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        for (modifier, code) in [(SUPER, 16), (SUPER, 28), (56 + 8, 15), (SUPER, 3)] {
+            ask.run(move |state| chord(state, modifier, code + 8));
+            c.queue.roundtrip(&mut c.app).unwrap();
+            assert!(
+                c.app.keyboard_keys.windows(2).any(|pair| pair == [(code, true), (code, false)]),
+                "unassigned chord {modifier}/{code} did not reach the client: {:?}",
+                c.app.keyboard_keys
+            );
+        }
+        ask.run(|state| assert_eq!(state.workspaces.active(), 0, "unbound workspace keys stay in the app"));
+    });
+}
+
+#[test]
 fn super_in_an_open_overview_requests_search_instead_of_toggling_it_closed() {
     for style in ["gnome", "niri"] {
         for super_tap in [false, true] {
@@ -128,10 +151,10 @@ fn changed_shortcuts_take_effect_at_once() {
     chord(s, 29 + 8, KEY_3);
     assert_eq!(s.workspaces.active(), 2, "CTRL+3 is workspace 3");
 
-    // Back to the default.
+    // Reset uses the new minimal defaults, not the legacy test configuration.
     setting(s, "shortcuts.keys", serde_json::json!({}));
     chord(s, SUPER, KEY_2);
-    assert_eq!(s.workspaces.active(), 1);
+    assert_eq!(s.workspaces.active(), 2, "optional workspace keys are now unassigned");
 }
 
 #[test]

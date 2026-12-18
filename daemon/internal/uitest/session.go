@@ -41,6 +41,9 @@ type Options struct {
 	// Start as on a new install: the first-run app setup is offered
 	// (Settings opens on Apps). Otherwise it counts as done.
 	FirstRun bool
+	// Explicit old bindings for feature tests that exercise optional global
+	// actions. False tests the real, minimal new-install policy.
+	LegacyShortcuts bool
 	// Extra environment for the session (daemon and compositor), e.g. a test
 	// fixture that points a subsystem at made-up files. Overrides the defaults.
 	Env map[string]string
@@ -62,7 +65,8 @@ type Session struct {
 	a11y    *a11y
 	layers  []layerInfo
 	// Counts the layer lists the compositor has sent.
-	layersSeen int
+	layersSeen   int
+	shortcutKeys map[string][]string
 }
 
 type layerInfo struct {
@@ -140,6 +144,17 @@ func Start(t testing.TB, o Options) *Session {
 		os.MkdirAll(filepath.Join(s.Home, d), 0o755)
 	}
 	seed := map[string]any{}
+	if o.LegacyShortcuts {
+		raw, err := os.ReadFile(filepath.Join(repo, "daemon/internal/store/legacy-shortcuts.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string][]string
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			t.Fatal(err)
+		}
+		seed["shortcuts.keys"] = keys
+	}
 	if !o.FirstRun {
 		seed["apps.setupDone"] = true
 	}
@@ -225,6 +240,24 @@ func Start(t testing.TB, o Options) *Session {
 		t.Fatalf("couldn't reach the compositor:\n%s", s.log.String())
 	}
 	go s.readEvents()
+	if o.LegacyShortcuts {
+		raw, _ := json.Marshal(seed["shortcuts.keys"])
+		var wanted map[string][]string
+		_ = json.Unmarshal(raw, &wanted)
+		if !waitUntil(Patience, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for id, keys := range wanted {
+				have, ok := s.shortcutKeys[id]
+				if !ok || strings.Join(have, "\x00") != strings.Join(keys, "\x00") {
+					return false
+				}
+			}
+			return true
+		}) {
+			t.Fatal("configured feature-test shortcuts did not reach the compositor")
+		}
+	}
 	return s
 }
 
@@ -315,9 +348,13 @@ func (s *Session) readEvents() {
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for sc.Scan() {
 		var e struct {
-			Event   string       `json:"event"`
-			Windows []windowInfo `json:"windows"`
-			Layers  []layerInfo  `json:"layers"`
+			Event     string       `json:"event"`
+			Windows   []windowInfo `json:"windows"`
+			Layers    []layerInfo  `json:"layers"`
+			Shortcuts []struct {
+				ID   string   `json:"id"`
+				Keys []string `json:"keys"`
+			} `json:"shortcuts"`
 		}
 		if json.Unmarshal(sc.Bytes(), &e) != nil {
 			continue
@@ -331,6 +368,13 @@ func (s *Session) readEvents() {
 			s.mu.Lock()
 			s.layers = e.Layers
 			s.layersSeen++
+			s.mu.Unlock()
+		case "shortcuts":
+			s.mu.Lock()
+			s.shortcutKeys = map[string][]string{}
+			for _, shortcut := range e.Shortcuts {
+				s.shortcutKeys[shortcut.ID] = shortcut.Keys
+			}
 			s.mu.Unlock()
 		}
 	}

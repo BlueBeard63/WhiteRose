@@ -283,6 +283,8 @@ func (s *Server) Handle(r Request) (any, error) {
 			return nil, fmt.Errorf("%s is changed with its own requests", r.Key)
 		}
 		return nil, s.Store.Reset(r.Key)
+	case "reset_shortcuts":
+		return s.Store.ResetShortcuts()
 	case "calendars":
 		return s.calendarList()
 	case "add_calendar":
