@@ -10,8 +10,22 @@ Item {
     signal activated()
     signal newWindow()
     signal togglePin()
+    signal previewRequested()
 
     readonly property bool hovered: mouse.containsMouse
+    readonly property string label: (app.running ? "Switch to " : "Open ") + (app.entry?.name ?? app.appId)
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Accessible.description: app.running ? "Down shows windows. Menu toggles pinning." : "Menu toggles pinning."
+    Accessible.onPressAction: activated()
+    Keys.onReturnPressed: activated()
+    Keys.onEnterPressed: activated()
+    Keys.onSpacePressed: activated()
+    Keys.onDownPressed: if (app.running) previewRequested()
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Menu) { togglePin(); event.accepted = true; }
+    }
 
     width: 42
     height: 42 + 5 + 4
@@ -21,7 +35,7 @@ Item {
         width: 42; height: 42; radius: 13
         color: root.app.focused ? Theme.surface2 : mouse.containsMouse ? Qt.lighter(Theme.surface1, 1.35) : Theme.surface1
         Behavior on color { ColorAnimation { duration: Theme.fastAnim } }
-        scale: mouse.pressed ? 0.92 : 1
+        scale: mouse.pressed ? 0.96 : 1
         Behavior on scale { NumberAnimation { duration: 90 } }
 
         Image {
@@ -41,6 +55,14 @@ Item {
             color: Theme.text
             font { family: Theme.font; pointSize: Theme.pt(16); weight: Font.DemiBold }
         }
+    }
+    Rectangle {
+        anchors.fill: tile
+        anchors.margins: -3
+        radius: tile.radius + 3
+        color: "transparent"
+        border { width: 2; color: Theme.pearl }
+        visible: root.activeFocus
     }
 
     Rectangle {

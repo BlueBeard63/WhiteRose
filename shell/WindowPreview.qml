@@ -6,7 +6,7 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Widgets
 
-Item {
+FocusScope {
     id: root
     required property var toplevel
     property real maxWidth: 220
@@ -15,6 +15,16 @@ Item {
     property bool highlighted: false
     property bool showTitle: true
     signal activated()
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: "Activate " + (toplevel?.title || "window")
+    Accessible.description: "Delete closes this window"
+    Accessible.onPressAction: activated()
+    Keys.onReturnPressed: activated()
+    Keys.onSpacePressed: activated()
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Delete) { toplevel.close(); event.accepted = true; }
+    }
 
     readonly property bool hovered: mouse.containsMouse || closeMouse.containsMouse
 
@@ -31,8 +41,8 @@ Item {
         radius: 10
         color: Theme.surface1
         border {
-            width: root.highlighted ? 2 : root.toplevel?.activated ? 1.5 : 1
-            color: root.highlighted || mouse.containsMouse ? Theme.pearl : Theme.surface2
+            width: root.highlighted || root.activeFocus ? 2 : root.toplevel?.activated ? 1.5 : 1
+            color: root.highlighted || root.activeFocus || mouse.containsMouse ? Theme.pearl : Theme.surface2
         }
 
         ScreencopyView {
@@ -65,7 +75,7 @@ Item {
         Rectangle {
             anchors { top: parent.top; right: parent.right; margins: 6 }
             width: 22; height: 22; radius: 11
-            visible: root.hovered
+            visible: root.hovered || root.activeFocus
             color: closeMouse.containsMouse ? Theme.rose : Qt.rgba(0.06, 0.06, 0.06, 0.85)
             Icon {
                 anchors.centerIn: parent

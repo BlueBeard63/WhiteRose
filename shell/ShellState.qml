@@ -62,10 +62,11 @@ Singleton {
         islandScreen = view === "idle" ? "" : bars.includes(Compositor.activeScreen)
             ? Compositor.activeScreen : bars[0] ?? "";
         islandView = view;
+        if (view !== "dock") dockPreviewKey = "";
         if (view !== "idle") panel = "";
     }
     function toggle(view) { islandView === view ? close() : show(view) }
-    function close() { islandView = "idle"; islandScreen = "" }
+    function close() { dockPreviewKey = ""; islandView = "idle"; islandScreen = "" }
 
     // A monitor's snap zones edited on screen (Settings › Snapping, "Edit on
     // screen"): { monitor: its Compositor.outputs id, ws: "" for all
