@@ -43,10 +43,12 @@ type Progress struct {
 	Expected uint64  `json:"expected"` // the index before's size; 0 the first time
 }
 
-// Status is the index for Settings: when it was made (unix s, 0: never)
-// and, while one is being made, how far it's got.
+// Status is the index for Settings: when it was made (0: never) and,
+// while one is being made, how far it's got. Made keeps its Unix-second
+// API; MadeMS compares completion with files.reindex's Unix milliseconds.
 type Status struct {
 	Made     int64     `json:"made"`
+	MadeMS   int64     `json:"madeMs"`
 	Progress *Progress `json:"progress"`
 }
 
@@ -55,6 +57,7 @@ func Read(index string) Status {
 	var s Status
 	if fi, err := os.Stat(index); err == nil {
 		s.Made = fi.ModTime().Unix()
+		s.MadeMS = fi.ModTime().UnixMilli()
 	}
 	s.Progress = running(index)
 	return s

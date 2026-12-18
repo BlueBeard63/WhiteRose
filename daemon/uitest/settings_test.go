@@ -429,10 +429,14 @@ func TestSettingsGestureRule(t *testing.T) {
 		{"No override", nil},
 	} {
 		combo := uitest.Named("Touchpad gestures").Role("combo box")
-		settings.ScrollTo(combo)
-		settings.Wheel(combo, 3)
+		// Choice opens above the field when needed. Extra wheel scrolling
+		// after ScrollTo can put this field under the window's top strip.
 		settings.Click(combo)
-		settings.WaitFor(uitest.Named(pick.label).Role("menu item"))
+		item := settings.WaitFor(uitest.Named(pick.label).Role("menu item"))
+		g := settings.Geometry()
+		if item.Y < 0 || item.Y+item.H > g[3] {
+			t.Errorf("%s is outside the window: %+v in %v", pick.label, item, g)
+		}
 		settings.Activate(uitest.Named(pick.label).Role("menu item"))
 		rule := map[string]any{"app": "^FigCraft$", "workspace": 2}
 		if pick.value != nil {
@@ -644,7 +648,9 @@ func TestSettingsAltTabThisWorkspace(t *testing.T) {
 // A slider ignores the wheel until it's clicked: scrolling past one scrolls
 // the page and leaves its value be; clicked, the wheel moves it.
 func TestSettingsSlidersTakeTheWheelOnlyOnceClicked(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{})
+	// The fresh minimal list fits on screen; use an explicitly populated
+	// profile so this still tests scrolling past, not just over, a slider.
+	s := uitest.Start(t, uitest.Options{LegacyShortcuts: true})
 	settings := s.Settings("keyboard")
 	delay := uitest.Named("Repeat delay").Role("slider")
 	before := settings.WaitFor(delay)
