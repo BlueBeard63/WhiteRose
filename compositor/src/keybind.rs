@@ -345,7 +345,7 @@ impl Range {
     }
 }
 
-/// A shortcut you added: runs `command`.
+/// A shortcut you added: runs `command` as a shell command line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CustomShortcut {
     pub id: String,
@@ -353,6 +353,20 @@ pub struct CustomShortcut {
     pub command: String,
     #[serde(default)]
     pub keys: Vec<String>,
+}
+
+impl CustomShortcut {
+    fn action(&self) -> Action {
+        // Only user-authored shortcuts opt into shell syntax. Desktop
+        // entries and IPC argv keep their existing, literal launch path.
+        // Keep a simple command's scope/protection named after its app.
+        let program = self.command.split_whitespace().next().unwrap_or("sh").trim_matches(['\'', '"']);
+        Action::Launch {
+            app_id: crate::app_scope::id_for(program),
+            argv: vec!["/bin/sh".into(), "-c".into(), self.command.clone()],
+            cwd: None,
+        }
+    }
 }
 
 /// One built-in shortcut: a stable id (the settings key), what it's called
@@ -427,7 +441,7 @@ impl Def {
 /// direction) or one you added. None for anything else.
 pub fn action_by_id(id: &str, terminal: &str, custom: &[CustomShortcut]) -> Option<Action> {
     if let Some(c) = custom.iter().find(|c| c.id == id) {
-        return Some(Action::Spawn(c.command.clone()));
+        return Some(c.action());
     }
     CATALOG.iter().find(|d| d.id == id && d.range == Range::No).map(|d| d.action(terminal, 0))
 }
@@ -546,7 +560,7 @@ impl Bindings {
         for c in custom {
             for k in &c.keys {
                 match expand(k) {
-                    Ok(list) if list.len() == 1 => entries.push((list[0], Action::Spawn(c.command.clone()))),
+                    Ok(list) if list.len() == 1 => entries.push((list[0], c.action())),
                     Ok(_) => errors.push(format!("{}: {k:?} can't use 1-9", c.id)),
                     Err(e) => errors.push(format!("{}: {k:?}: {e}", c.id)),
                 }
@@ -784,7 +798,35 @@ mod tests {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         assert_eq!(b.lookup(ctrl, sym(keysyms::KEY_7)), Some(&Action::Workspace(7)));
         assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_7)), None);
-        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_e)), Some(&Action::Spawn("nautilus".into())));
+        assert_eq!(
+            b.lookup(SUPER, sym(keysyms::KEY_e)),
+            Some(&Action::Launch {
+                app_id: "nautilus".into(),
+                argv: vec!["/bin/sh".into(), "-c".into(), "nautilus".into()],
+                cwd: None
+            })
+        );
+    }
+
+    #[test]
+    fn custom_commands_keep_shell_syntax_and_gestures_use_the_same_action() {
+        let command = r#"/usr/bin/foot --title "Work terminal" && printf '%s\n' "$HOME" > "$HOME/shortcut log""#;
+        let custom = [CustomShortcut {
+            id: "custom-work".into(),
+            name: "Work".into(),
+            command: command.into(),
+            keys: vec!["SUPER+E".into()],
+        }];
+        let wanted = Action::Launch {
+            app_id: "foot".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), command.into()],
+            cwd: None,
+        };
+        let (bindings, errors) = Bindings::build("foot", &Default::default(), &custom);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(bindings.lookup(SUPER, sym(keysyms::KEY_e)), Some(&wanted));
+        assert_eq!(action_by_id("custom-work", "foot", &custom), Some(wanted));
+        assert!(crate::app_scope::is_protected("foot", &[], "foot"), "a custom terminal keeps its launch protection");
     }
 
     #[test]
