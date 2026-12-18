@@ -14,10 +14,10 @@ Column {
     readonly property string home: Quickshell.env("HOME")
     readonly property var exclude: Daemon.setting("files.indexExclude", [])
     readonly property real asked: Daemon.setting("files.reindex", 0)
-    // whiterosed's files_index: {made (unix s; 0 none), progress (while
+    // whiterosed's files_index: {made (unix s), madeMs (unix ms; 0 none), progress (while
     // it's being made: {started (ms), count, expected}) or null}.
-    property var index: ({ made: 0, progress: null })
-    readonly property bool busy: index.progress !== null || asked > index.made * 1000
+    property var index: ({ made: 0, madeMs: 0, progress: null })
+    readonly property bool busy: index.progress !== null || asked > (index.madeMs ?? index.made * 1000)
     function ago(s) {
         if (!s) return "Not made yet";
         const d = new Date(s * 1000);
