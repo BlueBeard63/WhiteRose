@@ -2,6 +2,22 @@
 
 Every WhiteRose release, newest first. Written from `project.yaml` by `make changelog`; edit that, not this.
 
+## 0.4.0-alpha.8 · Lock screen and Overview fixes (alpha) (2026-12-20)
+
+This follow-up to alpha.7 fixes overlapping lock-screen controls, restores the frosted wallpaper, and tucks the idle island into the bar in Overview.
+
+### Fixed
+
+- On the lock screen, the clock, password field, security-key button, PIN prompt and status messages no longer overlap on short displays
+- The lock screen blurs and dims your configured wallpaper. If blur is unavailable, the wallpaper stays visible and dimmed. Live desktop windows never show behind the lock screen
+- The idle island tucks into the top bar in both GNOME-style and niri-style Overview, even on an empty workspace, and returns to its normal behavior when you leave
+
+These fixes change presentation only. Password, fingerprint and
+security-key authentication are unchanged. Security Keys remains an
+opt-in preview.
+
+Contributors: @BlueBeard63
+
 ## 0.4.0-alpha.7 · Dynamic workspaces, better window startup, and Security Keys preview (alpha) (2026-12-20)
 
 The seventh 0.4 alpha adds optional dynamic workspaces and a Security Keys preview. New windows follow their tiled layout, dialogs stay above the apps that opened them, and memory warnings interrupt you only when pressure stays critical.
