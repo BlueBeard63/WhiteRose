@@ -7,5 +7,5 @@
   "order": 15,
   "version": "1.0.0",
   "core": false,
-  "keywords": ["calendar", "events", "ical", "ics", "google", "outlook", "icloud", "weather", "city", "temperature", "celsius", "fahrenheit"]
+  "keywords": ["calendar", "agenda", "events", "schedule", "ical", "ics", "google", "outlook", "icloud", "weather", "city", "temperature", "celsius", "fahrenheit"]
 }

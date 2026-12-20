@@ -90,15 +90,34 @@ func TestApprovedShortcutResetConfirmsAndPreservesAppKeys(t *testing.T) {
 func TestApprovedModulesExpandAndUnloadInPlace(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{})
 	w := s.Settings("modules")
-	w.Click(uitest.Named("Expand Displays").Role("push button"))
+	displays := uitest.Named("Expand Displays").Role("push button")
+	collapse := uitest.Named("Collapse Displays").Role("push button")
+	next := uitest.Named("Expand Sound").Role("push button")
+	rowGap := func(header uitest.Query) int {
+		before, okBefore := w.Lookup(header)
+		after, okAfter := w.Lookup(next)
+		if !okBefore || !okAfter {
+			t.Fatal("could not measure adjacent module rows")
+		}
+		return after.Y - before.Y
+	}
+	w.WaitFor(displays)
+	compact := rowGap(displays)
+	w.Click(displays)
 	w.WaitFor(uitest.Named("Resolution").Role("combo box"))
 	w.WaitFor(uitest.Named("Refresh rate").Role("combo box"))
 	if !w.WaitFor(uitest.Named("Modules").Role("page tab")).Selected() {
 		t.Fatal("expanding navigated away from Modules")
 	}
+	if expanded := rowGap(collapse); expanded <= compact {
+		t.Fatalf("module didn't make room for its controls: compact %d, expanded %d", compact, expanded)
+	}
 	reviewShot(t, s, w, "modules-inline")
-	w.Click(uitest.Named("Collapse Displays").Role("push button"))
+	w.Click(collapse)
 	w.Gone(uitest.Named("Refresh rate").Role("combo box"))
+	if got := rowGap(displays); got != compact {
+		t.Errorf("collapsed row kept %d extra pixels", got-compact)
+	}
 	w.Press("space")
 	w.WaitFor(uitest.Named("Refresh rate").Role("combo box"))
 	w.Press("space")
@@ -107,6 +126,48 @@ func TestApprovedModulesExpandAndUnloadInPlace(t *testing.T) {
 		if strings.Contains(line, "page failed to load") || strings.Contains(line, "TypeError:") || strings.Contains(line, "ReferenceError:") {
 			t.Error(line)
 		}
+	}
+}
+
+func TestAgendaSearchOpensCalendarWithoutAnAgendaSettingsPage(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{"settings.modules.disabled": []string{"agenda"}}})
+	w := s.Settings("modules")
+	w.ScrollTo(uitest.Named("Agenda").Role("check box"))
+	if _, ok := w.Lookup(uitest.Named("Expand Agenda").Role("push button")); ok {
+		t.Fatal("Agenda still offers to expand an empty settings page")
+	}
+	search := uitest.Named("Search settings").Role("text")
+	w.Click(search)
+	w.Type("agenda")
+	w.WaitFor(uitest.Named("Calendar & weather").Role("page tab"))
+	w.Press("Return")
+	if !w.WaitFor(uitest.Named("Calendar & weather").Role("page tab")).Selected() {
+		t.Fatal("searching Agenda didn't open Calendar & weather")
+	}
+}
+
+func TestModulesInlineContentInATiledSettingsWindow(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"windows.layout": "master", "windows.master.ratio": 0.5}})
+	w := s.Settings("modules")
+	dir := filepath.Join(s.Home, "beside-modules")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.Open(filesBinary(s)+" "+dir, "beside-modules - Files")
+	if !uitest.WaitUntil(func() bool { return w.Geometry()[2] < 900 }) {
+		t.Fatal("Settings did not tile")
+	}
+	w.ScrollTo(uitest.Named("Expand Windows").Role("push button"))
+	w.Click(uitest.Named("Expand Windows").Role("push button"))
+	w.WaitFor(uitest.Named("Open full page for Windows").Role("push button"))
+	master := w.ScrollTo(uitest.Named("Master").Role("radio button"))
+	if master.X <= 0 || master.X+master.W > w.Geometry()[2] {
+		t.Fatalf("the embedded layout card touches or exceeds the window: %+v", master)
+	}
+	w.ScrollTo(uitest.Named("Collapse Windows").Role("push button"))
+	w.Click(uitest.Named("Collapse Windows").Role("push button"))
+	if _, ok := w.Lookup(uitest.Named("Master").Role("radio button")); ok {
+		t.Fatal("the collapsed layout settings are still present")
 	}
 }
 

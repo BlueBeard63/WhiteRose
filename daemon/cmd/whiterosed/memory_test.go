@@ -27,7 +27,7 @@ func fakeMemory(t *testing.T, availMB int, psi string, apps map[string][]int) *m
 	os.WriteFile(filepath.Join(proc, "pressure", "memory"), []byte(psi), 0o644)
 	var events []any
 	m := &memWatch{slice: slice, proc: proc, terminal: "ptyxis", now: time.Now,
-		suspects: map[string]bool{}, snoozed: map[string]time.Time{}, warned: map[string]time.Time{}, wake: make(chan struct{}, 1),
+		suspects: map[string]bool{}, wake: make(chan struct{}, 1),
 		broadcast: func(e any) { events = append(events, e) }}
 	for unit, v := range apps {
 		d := filepath.Join(slice, unit)
@@ -74,6 +74,13 @@ func TestMemoryCriticalWarnsWithoutClosingByDefault(t *testing.T) {
 			t.Cleanup(func() { st.Close() })
 			m.st = st
 		}
+		now := time.Unix(1000, 0)
+		m.now = func() time.Time { return now }
+		m.check()
+		if m.current != nil {
+			t.Fatal("one critical sample should not open a warning")
+		}
+		now = now.Add(6 * time.Second)
 		m.check()
 		if m.autoClose() || m.current == nil || m.current["event"] != "memory_warning" {
 			t.Fatalf("default critical pressure should only warn: %v", m.current)
@@ -88,7 +95,7 @@ func TestMemoryCriticalWarnsWithoutClosingByDefault(t *testing.T) {
 	}
 }
 
-func TestMemoryWarns(t *testing.T) {
+func TestMemoryWarnsOncePerCriticalEpisode(t *testing.T) {
 	calm := "some avg10=0.00 avg60=0 avg300=0 total=0\nfull avg10=0.00 avg60=0 avg300=0 total=0\n"
 	apps := map[string][]int{
 		"app-gnome-firefox-1.scope":                    {9000, 101, 102}, // more than half of 16 GB
@@ -98,6 +105,8 @@ func TestMemoryWarns(t *testing.T) {
 	}
 	var got []any
 	m := fakeMemory(t, 8000, calm, apps)
+	now := time.Unix(1000, 0)
+	m.now = func() time.Time { return now }
 	m.broadcast = func(e any) { got = append(got, e) }
 	m.check()
 	if m.level.String() != "calm" || len(got) != 0 {
@@ -114,31 +123,21 @@ func TestMemoryWarns(t *testing.T) {
 		t.Errorf("the terminal was raised: %s", b)
 	}
 
-	// Tight (1 GB of 16 left): Firefox is named, once, and not after Not now.
-	os.WriteFile(filepath.Join(m.proc, "meminfo"), []byte("MemTotal: 16777216 kB\nMemAvailable: 1048576 kB\n"), 0o644)
-	m.check()
-	m.check()
-	if len(got) != 1 {
-		t.Fatalf("warnings: %v", got)
+	setAvailable := func(kb int) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(m.proc, "meminfo"),
+			[]byte(fmt.Sprintf("MemTotal: 16777216 kB\nMemAvailable: %d kB\n", kb)), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	w := got[0].(map[string]any)
-	if app, ok := w["app"].(memwatch.Suspect); w["level"] != "tight" || !ok || app.ID != "firefox" || app.Reason != "half" {
-		t.Fatalf("%+v", w)
+	setAvailable(1048576)
+	m.check()
+	now = now.Add(6 * time.Second)
+	m.check()
+	if len(got) != 0 || m.level != memwatch.Tight {
+		t.Fatalf("tight pressure should stay in diagnostics: %v", got)
 	}
 	ops := m.ops()
-	// A shell connecting now asks for it.
-	if cur, _ := ops["memory_warning"](reqName("")); cur == nil {
-		t.Error("no current warning")
-	}
-	ops["memory_snooze"](reqName("app-gnome-firefox-1.scope"))
-	if cur, _ := ops["memory_warning"](reqName("")); cur != nil {
-		t.Errorf("answered, yet %v", cur)
-	}
-	m.warned = map[string]time.Time{}
-	m.check()
-	if len(got) != 1 {
-		t.Errorf("named after Not now: %v", got)
-	}
 	st, _ := ops["memory_status"](reqName(""))
 	s := st.(map[string]any)
 	if s["level"] != "tight" || s["total"].(int64) != 16<<30 {
@@ -148,6 +147,65 @@ func TestMemoryWarns(t *testing.T) {
 	if !strings.Contains(string(b), `"id":"org.gnome.Ptyxis","bytes":12582912000,"growing":false,"suspect":false,"kept":"terminal"`) ||
 		!strings.Contains(string(b), `"id":"firefox","bytes":9437184000,"growing":false,"suspect":true,"kept":""`) {
 		t.Errorf("%s", b)
+	}
+	setAvailable(307200)
+	m.check()
+	now = now.Add(6 * time.Second)
+	m.check()
+	if len(got) != 1 || m.current["app"].(memwatch.Suspect).ID != "" {
+		t.Fatalf("expected one system warning without an app: %v", got)
+	}
+	ops["memory_snooze"](reqName(""))
+	if cur, _ := ops["memory_warning"](reqName("")); cur != nil {
+		t.Errorf("dismissed, got %v", cur)
+	}
+	// A new largest app isn't a new pressure episode.
+	os.WriteFile(filepath.Join(m.slice, "app-gnome-firefox-1.scope", "memory.current"), []byte("1048576"), 0o644)
+	now = now.Add(20 * time.Minute)
+	m.check()
+	if len(got) != 2 || got[1].(map[string]any)["event"] != "memory_warning_cleared" {
+		t.Fatalf("warned again after dismissal: %v", got)
+	}
+	setAvailable(8388608)
+	m.check()
+	now = now.Add(12 * time.Second)
+	m.check()
+	setAvailable(307200)
+	m.check()
+	now = now.Add(6 * time.Second)
+	m.check()
+	if len(got) != 3 || m.current == nil {
+		t.Fatalf("did not warn on a new critical episode: %v", got)
+	}
+	setAvailable(1048576)
+	m.check()
+	if len(got) != 4 || m.current != nil {
+		t.Fatalf("a recovered episode kept its warning: %v", got)
+	}
+}
+
+func TestMemoryAlertsOffDoesNotTurnOffMonitoring(t *testing.T) {
+	m := fakeMemory(t, 300, "", nil)
+	st, err := store.Open(filepath.Join(t.TempDir(), "settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m.st = st
+	now := time.Unix(1000, 0)
+	m.now = func() time.Time { return now }
+	m.check()
+	now = now.Add(6 * time.Second)
+	m.check()
+	if m.current == nil {
+		t.Fatal("missing the default warning")
+	}
+	if err := st.SetValue("memory.alerts", "off"); err != nil {
+		t.Fatal(err)
+	}
+	m.check()
+	if m.current != nil || m.level != memwatch.Critical {
+		t.Fatalf("off should hide the warning, not discard the pressure reading: %v, %v", m.current, m.level)
 	}
 }
 
@@ -205,8 +263,8 @@ func TestMemoryCriticalCloses(t *testing.T) {
 	var got []map[string]any
 	m.broadcast = func(e any) { got = append(got, e.(map[string]any)) }
 	m.check()
-	if len(got) != 1 || got[0]["event"] != "memory_warning" || len(crash.List(m.state)) != 0 {
-		t.Fatalf("a brief critical sample closed an app: %v", got)
+	if len(got) != 0 || len(crash.List(m.state)) != 0 {
+		t.Fatalf("a brief critical sample prompted or closed an app: %v", got)
 	}
 	got = nil
 	now = now.Add(6 * time.Second)
@@ -240,6 +298,9 @@ func TestMemoryCriticalCloses(t *testing.T) {
 	m2.state = t.TempDir()
 	var got2 []any
 	m2.broadcast = func(e any) { got2 = append(got2, e) }
+	m2.now = func() time.Time { return now }
+	m2.check()
+	now = now.Add(6 * time.Second)
 	m2.check()
 	if len(got2) != 1 || got2[0].(map[string]any)["app"].(memwatch.Suspect).Reason != "pressure" || len(crash.List(m2.state)) != 0 {
 		t.Errorf("closed a protected app: %v", got2)
@@ -337,12 +398,8 @@ func TestMemoryCountsAnAppsOwnMemory(t *testing.T) {
 	stat("app-gnome-firefox-1.scope", 2900, 0)
 	stat("app-gnome-org.example.Notes-1.scope", 10, 11900)
 	m.check()
-	if len(got) != 1 {
-		t.Fatalf("warnings: %v", got)
-	}
-	w := got[0].(map[string]any)
-	if app, ok := w["app"].(memwatch.Suspect); !ok || app.ID != "firefox" {
-		t.Fatalf("named %+v, not Firefox", w["app"])
+	if largest, ok := m.tr.Worst(m.apps, m.total, "", m.protected); len(got) != 0 || !ok || largest.ID != "firefox" {
+		t.Fatalf("expected quiet monitoring with Firefox, not Notes, the largest app: %v, %+v", got, largest)
 	}
 	for _, a := range m.readApps() {
 		if a.ID == "org.example.Notes" && a.Bytes != 10<<20 {
@@ -366,11 +423,15 @@ func TestMemoryLeavesTheBuildAndBystandersAlone(t *testing.T) {
 	}
 	for _, availMB := range []int{10000, 1500, 300} { // free, short, nearly none
 		m := fakeMemory(t, availMB, stall, apps)
+		now := time.Unix(1000, 0)
+		m.now = func() time.Time { return now }
 		optInAutoClose(t, m)
 		m.terminal = "ghostty"
 		m.state = t.TempDir()
 		var got []map[string]any
 		m.broadcast = func(e any) { got = append(got, e.(map[string]any)) }
+		m.check()
+		now = now.Add(6 * time.Second)
 		m.check()
 		if len(crash.List(m.state)) != 0 {
 			t.Errorf("%d MB free: closed something: %v", availMB, got)
@@ -385,6 +446,9 @@ func TestMemoryLeavesTheBuildAndBystandersAlone(t *testing.T) {
 		}
 		if availMB == 10000 && m.level != memwatch.Tight {
 			t.Errorf("stalling with memory free: %v, want tight", m.level)
+		}
+		if (availMB == 10000 && len(got) != 0) || (availMB != 10000 && len(got) != 1) {
+			t.Errorf("%d MB free: unexpected warnings: %v", availMB, got)
 		}
 	}
 }

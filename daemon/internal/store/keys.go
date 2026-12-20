@@ -288,6 +288,7 @@ var Known = map[string]Key{
 	// Explicit opt-in to closing an app under critical memory pressure.
 	// By default, warn without deliberately terminating user applications.
 	"memory.autoClose": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"memory.alerts":    {Default: json.RawMessage(`"critical"`), Check: into(oneOf("critical", "off"))},
 	// Bounded file-cache reclaim during active swapping, never swapoff.
 	"memory.swapRelief": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Offer pre-releases (alpha, beta) as updates and list them under Releases.
