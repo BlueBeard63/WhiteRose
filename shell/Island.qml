@@ -49,7 +49,9 @@ Item {
     Timer { id: unpeek; interval: 300; onTriggered: root.peeking = false }
     // The screen this island is on (its bar's), e.g. "DP-1".
     property string screenName: ""
-    readonly property bool tucked: idle && Compositor.islandCovered.includes(screenName) && !peeking && !fullscreen
+    readonly property bool inOverview: Compositor.overview?.outputs?.some(o => o.output === screenName) ?? false
+    readonly property bool tucked: idle && !fullscreen
+        && (inOverview || (Compositor.islandCovered.includes(screenName) && !peeking))
     // A fullscreen window on this screen (the bar sets it).
     property bool fullscreen: false
     // At rest out of sight: in the top edge over a fullscreen window.
@@ -136,10 +138,10 @@ Item {
     }
     MouseArea {
         id: gripMouse
-        visible: root.idle && !root.hidden
+        visible: root.idle && !root.hidden && !root.tucked
         x: shape.bodyX
         width: shape.bodyWidth
-        height: root.tucked ? 0 : root.height
+        height: root.height
         Accessible.role: Accessible.Button
         Accessible.name: root.clockShown ? "Open clocks" : "Apps"
         Accessible.description: "Open the dock"

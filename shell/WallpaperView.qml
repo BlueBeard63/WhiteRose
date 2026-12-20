@@ -8,7 +8,9 @@ Item {
     id: root
     property string wallpaper: "builtin:rose"
     property size sourceSize: Qt.size(0, 0)
-    readonly property var gradient: W.builtin(root.wallpaper) ?? (image.status === Image.Error ? W.builtin("builtin:rose") : null)
+    property bool fallbackWhileLoading: false
+    readonly property var gradient: W.builtin(root.wallpaper)
+        ?? (image.status === Image.Error || (fallbackWhileLoading && image.status !== Image.Ready) ? W.builtin("builtin:rose") : null)
     clip: true
 
     Shape {
