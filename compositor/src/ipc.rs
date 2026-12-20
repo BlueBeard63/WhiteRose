@@ -15,6 +15,7 @@
 use crate::win::WinExt;
 use std::{
     io::{ErrorKind, Read, Write},
+    os::fd::AsRawFd,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
 };
@@ -144,6 +145,8 @@ pub enum Event {
     Overview {
         overview: Option<OverviewView>,
     },
+    /// Acknowledges file-picker registration to its own connection only.
+    FilePickerReady,
 }
 
 /// The window menu, open: the window's id and where the menu goes.
@@ -278,6 +281,11 @@ pub enum Request {
         argv: Vec<String>,
         #[serde(default)]
         cwd: Option<String>,
+    },
+    /// Parent export supplied by the file-chooser portal. The process is
+    /// taken from the socket credentials, never from the request.
+    FilePicker {
+        parent: String,
     },
     CloseWindow,
     /// Open a switcher without held modifiers (mouse, dock, scripts): it
@@ -455,7 +463,9 @@ impl Request {
             Request::WindowsList => Action::Shell(ShellRequest::WindowsList),
             Request::SnapPicker { under_pointer } => Action::SnapPicker(under_pointer),
             Request::Overview { open } => Action::Overview(Some(open)),
-            Request::PauseShortcuts { .. } => unreachable!("handled per client in ipc_request"),
+            Request::PauseShortcuts { .. } | Request::FilePicker { .. } => {
+                unreachable!("handled per client in ipc_request")
+            }
         }
     }
 }
@@ -514,6 +524,23 @@ impl LineBuffer {
 struct Client {
     id: u64,
     stream: UnixStream,
+    picker_parent: Option<u64>,
+}
+
+fn same_user_pid(socket: &UnixStream) -> Option<u32> {
+    let mut creds = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of_val(&creds) as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes at most `len` bytes into the live ucred.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut creds as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && creds.pid > 0 && creds.uid == unsafe { libc::geteuid() }).then_some(creds.pid as u32)
 }
 
 /// The listening socket and connected shells.
@@ -622,7 +649,11 @@ impl Server {
             Event::Overview { .. } => &mut self.last_overview,
             Event::Activities { .. } => &mut self.last_activities,
             Event::WindowMenu { .. } => &mut self.last_window_menu,
-            Event::Action { .. } | Event::Screenshot { .. } | Event::ScreenshotFailed { .. } | Event::Layers { .. } => {
+            Event::Action { .. }
+            | Event::Screenshot { .. }
+            | Event::ScreenshotFailed { .. }
+            | Event::Layers { .. }
+            | Event::FilePickerReady => {
                 self.broadcast(&event);
                 return;
             }
@@ -668,7 +699,7 @@ impl WhiteRose {
         let (Ok(()), Ok(reader)) = (stream.set_nonblocking(true), stream.try_clone()) else { return };
         let id = server.next_id;
         server.next_id += 1;
-        let mut client = Client { id, stream };
+        let mut client = Client { id, stream, picker_parent: None };
 
         for e in &snapshot {
             if !Server::send_to(&mut client, &e.to_line()) {
@@ -742,6 +773,17 @@ impl WhiteRose {
             return;
         }
         match Request::parse(line) {
+            Ok(Request::FilePicker { parent }) => {
+                let parent = self.portal_parent(&parent).map(|w| self.window_id(&w));
+                if let Some(server) = self.ipc.as_mut() {
+                    if let Some(c) =
+                        server.clients.iter_mut().find(|c| c.id == id && same_user_pid(&c.stream).is_some())
+                    {
+                        c.picker_parent = parent;
+                        server.send(id, &Event::FilePickerReady);
+                    }
+                }
+            }
             Ok(Request::PauseShortcuts { on }) => {
                 self.shortcuts_paused = if on { Some(id) } else { self.shortcuts_paused.filter(|&p| p != id) };
                 tracing::debug!(id, on, "shortcuts paused");
@@ -753,6 +795,16 @@ impl WhiteRose {
             }
             Err(e) => tracing::warn!(id, e, "ignoring ipc request"),
         }
+    }
+
+    pub(crate) fn take_picker_parent(&mut self, pid: u32) -> Option<u64> {
+        self.ipc.as_mut()?.clients.iter_mut().find_map(|c| {
+            if c.picker_parent.is_some() && same_user_pid(&c.stream) == Some(pid) {
+                c.picker_parent.take()
+            } else {
+                None
+            }
+        })
     }
 
     /// Development only (`WHITEROSE_DEBUG_INPUT=1`): drives the pointer like

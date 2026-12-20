@@ -37,6 +37,7 @@ Rectangle {
             id: label
             anchors.verticalCenter: parent.verticalCenter
             text: root.text
+            textFormat: Text.PlainText
             color: root.kind === "primary" ? Theme.bg : root.kind === "danger" ? Theme.rose : Theme.text
             font { family: Theme.font; pointSize: Theme.pt(12); weight: Font.Medium }
         }

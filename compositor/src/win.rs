@@ -226,9 +226,6 @@ impl WinExt for Window {
 
     fn suspend(&self, suspended: bool) {
         let Some(t) = self.toplevel() else { return };
-        if !t.is_initial_configure_sent() {
-            return;
-        }
         let changed = t.with_pending_state(|s| {
             if s.states.contains(ToplevelState::Suspended) == suspended {
                 return false;
@@ -240,7 +237,7 @@ impl WinExt for Window {
             }
             true
         });
-        if changed {
+        if changed && t.is_initial_configure_sent() {
             t.send_pending_configure();
         }
     }

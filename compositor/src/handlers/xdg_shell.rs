@@ -160,10 +160,7 @@ impl XdgShellHandler for WhiteRose {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_for_surface(surface.wl_surface()) {
-            self.maximize(&w);
-        } else {
-            // Before the window is mapped: just acknowledge so the client isn't left waiting.
-            surface.send_configure();
+            self.client_maximize(&w, true);
         }
     }
 
@@ -175,23 +172,19 @@ impl XdgShellHandler for WhiteRose {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_for_surface(surface.wl_surface()) {
-            self.unmaximize(&w);
+            self.client_maximize(&w, false);
         }
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<wl_output::WlOutput>) {
-        // On the output asked for, else the one the window is on. A
-        // scratchpad stays as it is (it's told so).
-        if let Some(w) = self.window_for_surface(surface.wl_surface()).filter(|w| !self.scratchpads.is_pad(w)) {
-            self.fullscreen_to(&w, output.as_ref().and_then(smithay::output::Output::from_resource));
-        } else {
-            surface.send_configure();
+        if let Some(w) = self.window_for_surface(surface.wl_surface()) {
+            self.client_fullscreen(&w, true, output.as_ref().and_then(smithay::output::Output::from_resource));
         }
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         if let Some(w) = self.window_for_surface(surface.wl_surface()) {
-            self.unfullscreen(&w);
+            self.client_fullscreen(&w, false, None);
         }
     }
 
@@ -240,6 +233,13 @@ impl XdgShellHandler for WhiteRose {
 
 // Xdg Shell
 delegate_xdg_shell!(WhiteRose);
+
+impl smithay::wayland::xdg_foreign::XdgForeignHandler for WhiteRose {
+    fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+smithay::delegate_xdg_foreign!(WhiteRose);
 
 fn check_grab(seat: &Seat<WhiteRose>, surface: &WlSurface, serial: Serial) -> Option<PointerGrabStartData<WhiteRose>> {
     let pointer = seat.get_pointer()?;

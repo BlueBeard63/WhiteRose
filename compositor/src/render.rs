@@ -148,7 +148,22 @@ pub fn output_elements(
                     );
                 }
             }
-            let loc = state.space.element_location(window).unwrap_or_default() - window.geometry().loc;
+            for dialog in state.space.elements().rev().filter(|d| state.dialog_of(d, window)) {
+                let Some(at) = state.space.element_location(dialog) else { continue };
+                let loc = at - dialog.geometry().loc - out.loc;
+                elements.extend(
+                    dialog
+                        .render_elements::<WaylandSurfaceRenderElement<_>>(
+                            renderer,
+                            loc.to_physical_precise_round(scale),
+                            Scale::from(scale),
+                            state.window_alpha(dialog),
+                        )
+                        .into_iter()
+                        .map(OutputElement::Surface),
+                );
+            }
+            let loc = state.space.element_location(window).unwrap_or_default() - window.geometry().loc - out.loc;
             elements.extend(
                 window
                     .render_elements::<WaylandSurfaceRenderElement<_>>(
@@ -467,7 +482,7 @@ pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
                 send_scale(&s, output);
             }
         }
-        if fullscreen.as_ref().is_none_or(|f| f == window) {
+        if fullscreen.as_ref().is_none_or(|f| f == window || state.dialog_of(window, f)) {
             window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| preferred.clone());
         }
     }

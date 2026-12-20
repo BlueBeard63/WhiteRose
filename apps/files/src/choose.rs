@@ -12,6 +12,51 @@
 //! shown, to go into; with --folder, only folders are.
 
 use serde::Serialize;
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// Register this process with WhiteRose before Qt creates the picker window.
+/// A missing compositor or unrecognized parent leaves an ordinary floating
+/// picker; the portal can still open files when run on another desktop.
+pub fn register_parent(parent: &str) -> Option<UnixStream> {
+    if parent.is_empty() || parent.len() > 256 {
+        return None;
+    }
+    let for_display = || {
+        // D-Bus started the portal, so it may only know WAYLAND_DISPLAY.
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        let socket = std::env::var_os("WAYLAND_DISPLAY")?;
+        let display = Path::new(&socket).file_name()?.to_str()?;
+        Some(runtime.join(format!("whiterose-{display}.sock")))
+    };
+    let path = for_display().or_else(whiterose_kit::compositor::socket_path)?;
+    let mut socket = UnixStream::connect(path).ok()?;
+    let wait = Duration::from_millis(300);
+    socket.set_write_timeout(Some(wait)).ok()?;
+    let request = serde_json::json!({"cmd":"file_picker","parent":parent});
+    writeln!(socket, "{request}").ok()?;
+    let deadline = Instant::now() + wait;
+    let mut reader = BufReader::new(&socket);
+    let mut line = String::new();
+    while let Some(left) = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+    {
+        socket.set_read_timeout(Some(left)).ok()?;
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if line.trim() == r#"{"event":"file_picker_ready"}"# {
+            return Some(socket);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Filter {
@@ -27,6 +72,9 @@ pub struct Choose {
     /// Where it starts ("" for home).
     pub folder: String,
     pub title: String,
+    pub accept_label: String,
+    #[serde(skip)]
+    pub parent: String,
     /// The name to save as, to start with.
     pub name: String,
     pub filters: Vec<Filter>,
@@ -40,6 +88,8 @@ pub fn parse(args: &[String]) -> Result<Choose, String> {
         multiple: false,
         folder: String::new(),
         title: String::new(),
+        accept_label: String::new(),
+        parent: String::new(),
         name: String::new(),
         filters: vec![],
         json: false,
@@ -61,6 +111,8 @@ pub fn parse(args: &[String]) -> Result<Choose, String> {
             "--json" => c.json = true,
             "--in" => c.folder = value("a folder")?,
             "--title" => c.title = value("a title")?,
+            "--accept-label" => c.accept_label = value("a button label")?,
+            "--parent" => c.parent = value("a parent window handle")?,
             "--filter" => {
                 let f = value("NAME:PATTERNS")?;
                 let (name, pats) = f
@@ -255,6 +307,21 @@ mod tests {
             "no patterns"
         );
         assert!(parse(&args(&["--frobnicate"])).is_err());
+    }
+
+    #[test]
+    fn uses_the_portal_label_but_does_not_expose_the_parent_to_qml() {
+        let c = parse(&args(&[
+            "--accept-label",
+            "Attach",
+            "--parent",
+            "wayland:handle",
+        ]))
+        .unwrap();
+        assert_eq!(c.parent, "wayland:handle");
+        let state = serde_json::to_value(c).unwrap();
+        assert_eq!(state["accept_label"], "Attach");
+        assert!(state.get("parent").is_none());
     }
 
     #[test]

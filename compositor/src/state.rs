@@ -133,6 +133,7 @@ pub struct WhiteRose {
     // Smithay protocol state
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub(crate) xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<WhiteRose>,
@@ -221,6 +222,7 @@ impl WhiteRose {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
@@ -326,6 +328,7 @@ impl WhiteRose {
             dmabuf_global: None,
             compositor_state,
             xdg_shell_state,
+            xdg_foreign_state,
             shm_state,
             output_manager_state,
             seat_state,
@@ -485,7 +488,11 @@ impl WhiteRose {
     /// the pointer inside its tile (`clip_of`); its popups take it anywhere.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
         use smithay::desktop::space::SpaceElement;
+        let fullscreen = self.output_at(pos).and_then(|o| self.fullscreen_on(&o));
         self.space.elements().rev().find_map(|w| {
+            if fullscreen.is_some_and(|f| f != w && !self.scratchpads.is_pad(w) && !self.dialog_of(w, f)) {
+                return None;
+            }
             // A scratchpad on its way out lets the pointer through.
             if self.scratchpads.sliding_out(w) || !self.space.element_bbox(w)?.to_f64().contains(pos) {
                 return None;
@@ -510,12 +517,15 @@ impl WhiteRose {
         // Only where the panel takes input: the bar's window is mostly
         // transparent and click-through (its input region covers just the
         // visible shapes), and a click there belongs to what's underneath.
-        [Layer::Overlay, Layer::Top].into_iter().find_map(|l| {
-            map.layers_on(l).rev().find_map(|layer| {
-                let layer_geo = map.layer_geometry(layer)?;
-                layer.surface_under(local - layer_geo.loc.to_f64(), WindowSurfaceType::ALL).map(|_| layer.clone())
+        [Layer::Overlay, Layer::Top]
+            .into_iter()
+            .filter(|l| *l == Layer::Overlay || self.fullscreen_on(output).is_none())
+            .find_map(|l| {
+                map.layers_on(l).rev().find_map(|layer| {
+                    let layer_geo = map.layer_geometry(layer)?;
+                    layer.surface_under(local - layer_geo.loc.to_f64(), WindowSurfaceType::ALL).map(|_| layer.clone())
+                })
             })
-        })
     }
 
     /// The part of the first output not reserved by panels (e.g. the bar).
@@ -612,7 +622,11 @@ impl WhiteRose {
         }
         for w in self.space.elements() {
             w.set_activated(Some(w) == window.as_ref());
-            w.configure();
+            // A new Wayland toplevel's first configure belongs to its
+            // initial commit, after placement and tiling are resolved.
+            if w.toplevel().is_none_or(|t| t.is_initial_configure_sent()) {
+                w.configure();
+            }
         }
         let surface = window.as_ref().and_then(|w| w.surface());
         keyboard.set_focus(self, surface, serial);
@@ -785,7 +799,7 @@ impl WhiteRose {
             self.switcher_sync();
         }
         // A shown scratchpad keeps the keyboard when another window closes.
-        let keep = self.scratchpads.focus.clone().filter(|f| f != w);
+        let keep = self.scratchpads.focus.clone().filter(|f| f != w).or_else(|| self.dialog_focus_return(w));
         self.forget_scratchpad(w);
         self.forget_window_state(w);
         self.forget_tiled(w);

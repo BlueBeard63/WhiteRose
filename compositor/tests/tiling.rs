@@ -323,7 +323,8 @@ fn a_maximized_tile_returns_to_its_place() {
     h.drive(|conn, ask| {
         let mut c = Client::connect(&conn);
         c.open_bar();
-        let (_s, first) = open(&mut c);
+        let (surface, first) = open(&mut c);
+        c.attach_buffer(&surface, AREA.2, AREA.3);
         open(&mut c);
         first.set_maximized();
         c.queue.roundtrip(&mut c.app).unwrap();

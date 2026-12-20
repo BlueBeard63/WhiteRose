@@ -281,10 +281,14 @@ Card {
     SettingRow {
         visible: card.open
         title: "Opens"
-        Segmented {
+        subtitle: "Applies at launch; fullscreen can still be toggled afterwards"
+        Choice {
             value: R.opens(card.rule)
-            options: [{ label: "As it asks", value: "" }, { label: "Maximised", value: "maximized" }, { label: "Full screen", value: "fullscreen" }]
-            onPicked: v => card.patched({ maximized: v === "maximized" || null, fullscreen: v === "fullscreen" || null })
+            options: [{ label: "Follow layout", value: "" }, { label: "Open normally", value: "normal" },
+                { label: "As it asks", value: "app" }, { label: "Maximised", value: "maximized" },
+                { label: "Full screen", value: "fullscreen" }]
+            onPicked: v => card.patched({ startup: v === "normal" || v === "app" ? v : null,
+                maximized: v === "maximized" || null, fullscreen: v === "fullscreen" || null })
         }
     }
 

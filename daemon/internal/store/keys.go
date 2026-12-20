@@ -533,6 +533,7 @@ type WindowRule struct {
 	Position   json.RawMessage   `json:"position,omitempty"`
 	Maximized  *bool             `json:"maximized,omitempty"`
 	Fullscreen *bool             `json:"fullscreen,omitempty"`
+	Startup    string            `json:"startup,omitempty"`
 	Opacity    []float64         `json:"opacity,omitempty"`
 	OnTop      *bool             `json:"onTop,omitempty"`
 	Zone       *int              `json:"zone,omitempty"`
@@ -560,6 +561,9 @@ func checkWindowRule(r WindowRule) error {
 	}
 	if len(r.Activity) > 64 {
 		return errors.New("not an activity id")
+	}
+	if r.Startup != "" && r.Startup != "normal" && r.Startup != "app" {
+		return errors.New(`startup is "normal" or "app"`)
 	}
 	for _, p := range []string{r.App, r.Title} {
 		if len(p) > 500 {

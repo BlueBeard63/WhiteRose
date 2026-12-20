@@ -10,6 +10,7 @@ pub mod clipboard_capture;
 pub mod clipboard_save;
 pub mod cursor;
 pub mod daemon_client;
+mod dialogs;
 pub mod display_config;
 pub mod drm;
 pub mod foreign_toplevel;
