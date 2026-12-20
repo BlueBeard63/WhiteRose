@@ -44,6 +44,10 @@ pub enum Event {
         /// The current activity's id (activities.rs).
         #[serde(default)]
         activity: String,
+        /// Stable one-based setting keys in display order. Omitted in
+        /// fixed mode, where the displayed number is the setting key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        slots: Vec<u8>,
     },
     Focus {
         app_id: Option<String>,
@@ -330,6 +334,12 @@ pub enum Request {
     MoveWindow {
         id: u64,
         n: u8,
+        /// Reject a drag if compaction has since changed what this number
+        /// means, or if its originating activity is no longer shown.
+        #[serde(default)]
+        slot: Option<u8>,
+        #[serde(default)]
+        activity: Option<String>,
     },
     FocusApp {
         app_id: String,
@@ -439,7 +449,7 @@ impl Request {
             Request::Switcher { mode: crate::switcher::Mode::Apps } => Action::AppSwitcher,
             Request::Switcher { mode: crate::switcher::Mode::Windows } => Action::WindowSwitcher,
             Request::FocusWindow { id } => Action::FocusWindow(id),
-            Request::MoveWindow { id, n } => Action::MoveWindow(id, n),
+            Request::MoveWindow { id, n, .. } => Action::MoveWindow(id, n),
             Request::CloseWindowById { id } => Action::CloseWindowById(id),
             Request::CloseWindowMenu => Action::CloseWindowMenu,
             Request::Activity { id } => Action::Activity(id),
@@ -683,6 +693,7 @@ impl Drop for Server {
 
 impl WhiteRose {
     fn ipc_accept(&mut self, stream: UnixStream) {
+        self.reconcile_workspaces();
         // Bring the new shell up to date immediately.
         let snapshot = [
             self.workspaces_event(),
@@ -772,7 +783,16 @@ impl WhiteRose {
         if self.debug_pointer(line) || self.debug_key(line) || self.debug_layers(id, line) {
             return;
         }
-        match Request::parse(line) {
+        let request = Request::parse(line);
+        if matches!(request, Ok(Request::MoveWindow { slot: Some(_), .. })) {
+            self.reconcile_workspaces();
+        }
+        match request {
+            Ok(Request::MoveWindow { n, slot, ref activity, .. })
+                if slot.is_some_and(|slot| {
+                    n.checked_sub(1).and_then(|ws| self.workspaces.slot(usize::from(ws))).map(|s| s + 1)
+                        != Some(usize::from(slot))
+                }) || activity.as_ref().is_some_and(|id| id != &self.activities.current) => {}
             Ok(Request::FilePicker { parent }) => {
                 let parent = self.portal_parent(&parent).map(|w| self.window_id(&w));
                 if let Some(server) = self.ipc.as_mut() {
@@ -930,6 +950,11 @@ impl WhiteRose {
             occupied: (0..count).filter(|&i| !self.workspaces.windows(i).is_empty()).map(|i| i as u8 + 1).collect(),
             layouts: self.space.outputs().map(|o| (o.name(), self.layout_of(active, o).as_str().to_string())).collect(),
             activity: self.activities.current.clone(),
+            slots: if self.dynamic_workspaces {
+                self.workspaces.slots().iter().map(|slot| *slot as u8 + 1).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -962,6 +987,9 @@ impl WhiteRose {
 
     /// Pushes workspace and focus state to connected shells, if it changed.
     pub fn ipc_sync(&mut self) {
+        if self.workspaces.needs_reconcile(self.dynamic_workspaces) {
+            return; // broadcast the final mapping after the event batch
+        }
         let (ws, focus, windows) = (self.workspaces_event(), self.focus_event(), self.windows_event());
         if let Some(server) = self.ipc.as_mut() {
             server.update(ws);
@@ -1038,7 +1066,14 @@ mod tests {
     #[test]
     fn events_serialize_to_one_json_line() {
         let layouts = [("DP-1".to_string(), "dwindle".to_string())].into();
-        let e = Event::Workspaces { active: 2, count: 9, occupied: vec![1, 2], layouts, activity: "default".into() };
+        let e = Event::Workspaces {
+            active: 2,
+            count: 9,
+            occupied: vec![1, 2],
+            layouts,
+            activity: "default".into(),
+            slots: vec![],
+        };
         assert_eq!(
             e.to_line(),
             "{\"event\":\"workspaces\",\"active\":2,\"count\":9,\"occupied\":[1,2],\"layouts\":{\"DP-1\":\"dwindle\"},\"activity\":\"default\"}\n"

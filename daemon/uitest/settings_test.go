@@ -238,6 +238,53 @@ func TestSettingsSplitZoneTakesASnappedWindow(t *testing.T) {
 	}
 }
 
+// Turning on dynamic mode updates the bar and the layout editor together.
+func TestDynamicWorkspacesRenumberTheBarAndKeepLayoutSettings(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+		"bar.workspaceStyle":         "strip",
+		"windows.layout.workspaces":  map[string]any{"2": "master"},
+		"animations.workspaceSwitch": false,
+	}})
+	settings := s.Settings("windows")
+	dynamic := uitest.Named("Dynamic workspaces").Role("check box")
+	settings.ScrollTo(dynamic)
+	settings.Click(dynamic)
+	s.WaitSetting("windows.workspaces.dynamic", true)
+
+	bar := s.Bar()
+	bar.Click(uitest.Named("Workspace 2 (empty)").Role("push button"))
+	dir := filepath.Join(s.Home, "dynamic-workspace")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	title := "dynamic-workspace - Files"
+	s.Open(filesBinary(s)+" "+dir, title)
+	bar.WaitFor(uitest.Named("Workspace 3 (empty)").Role("push button"))
+	bar.Click(uitest.Named("Workspace 1").Role("push button"))
+	settings.Click(uitest.Named("Close").Role("push button"))
+	settings.Closed()
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace(title) == 1 }) {
+		t.Fatalf("Files stayed on workspace %d", s.WindowWorkspace(title))
+	}
+	bar.Gone(uitest.Named("Workspace 3 (empty)").Role("push button"))
+	bar.WaitFor(uitest.Named("Workspace 2 (empty)").Role("push button"))
+	settings = s.Settings("windows")
+	layout := uitest.Named("Workspace 1").Role("combo box").Described("Master")
+	settings.ScrollTo(layout)
+	s.WaitSetting("windows.layout.workspaces", map[string]any{"2": "master"})
+	settings.Click(layout)
+	settings.WaitFor(uitest.Named("Dwindle").Role("menu item"))
+	settings.Activate(uitest.Named("Dwindle").Role("menu item"))
+	s.WaitSetting("windows.layout.workspaces", map[string]any{"2": "dwindle"})
+	settings.ScrollTo(dynamic)
+	settings.Click(dynamic)
+	s.WaitSetting("windows.workspaces.dynamic", false)
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace(title) == 2 }) {
+		t.Fatalf("fixed mode did not restore Files to workspace 2: got %d", s.WindowWorkspace(title))
+	}
+	bar.Gone(uitest.Named("Workspace 2 (empty)").Role("push button"))
+}
+
 // Narrow (a half-screen tile): the sidebar is an icon rail; Menu slides the
 // full sidebar over the page, and picking a page there opens it and slides
 // the sidebar away. Every control on screen still has a name.

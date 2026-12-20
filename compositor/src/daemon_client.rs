@@ -136,6 +136,9 @@ impl WhiteRose {
             state.animation_setting(key, value);
             state.gestures_setting(key, value);
             state.overview_setting(key, value);
+            if key == "windows.workspaces.dynamic" {
+                state.dynamic_workspaces = value.as_bool().unwrap_or(false);
+            }
             // Apps kept running when memory runs out (app_scope.rs).
             if key == "memory.protected" {
                 state.memory_protected = serde_json::from_value(value.clone()).unwrap_or_default();

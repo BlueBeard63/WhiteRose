@@ -15,7 +15,7 @@ Column {
     spacing: 16
 
     readonly property var grids: Daemon.setting("windows.snap.zones", ({}))
-    // {"<workspace 1-9>": {"<monitor id>": grid}}: a workspace's own grids.
+    // {"<workspace slot>": {"<monitor id>": grid}}: a workspace's own grids.
     // (The current activity's: Activities.qml.)
     readonly property var workspaceGrids: Activities.setting("windows.snap.zones.workspaces", ({}))
 
@@ -52,8 +52,16 @@ Column {
                 id: zonesFor
                 required property var modelData
                 readonly property string monitor: modelData.id
-                // "" for all workspaces (the monitor's grid), else "1"-"9".
+                // "" for the monitor's grid, else a stable workspace slot.
                 property string forWs: ""
+                readonly property int workspaceNumber: forWs ? Compositor.workspaceNumber(forWs) : 0
+                Connections {
+                    target: Compositor
+                    function onWorkspaceSlotsChanged() {
+                        if (zonesFor.forWs && !Compositor.workspaceNumber(zonesFor.forWs))
+                            zonesFor.forWs = "";
+                    }
+                }
                 readonly property var monitorOwn: page.grids?.[monitor] ?? null
                 readonly property var workspaceOwn: forWs ? page.workspaceGrids?.[forWs]?.[monitor] ?? null : null
                 // What Reset clears and edits save to: the workspace's own, or the monitor's.
@@ -67,16 +75,18 @@ Column {
                     divider: false
                     title: Z.monitorName(zonesFor.modelData)
                     subtitle: zonesFor.modelData.connector + " · " + (zonesFor.forWs
-                        ? (zonesFor.workspaceOwn ? "Workspace " + zonesFor.forWs + "'s own zones" : "Same as all workspaces")
+                        ? (zonesFor.workspaceOwn ? "Workspace " + zonesFor.workspaceNumber + "'s own zones" : "Same as all workspaces")
                         : (zonesFor.monitorOwn ? "Your zones" : "Two thirds and a third"))
                     // Whose grid: all workspaces', or one workspace's own.
                     Choice {
                         label: "Zones for"
                         value: zonesFor.forWs
-                        options: [{ label: "All workspaces", value: "" }].concat([1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({
-                            label: "Workspace " + n + (page.workspaceGrids?.[String(n)]?.[zonesFor.monitor] ? " · own" : ""),
-                            value: String(n),
-                        })))
+                        options: [{ label: "All workspaces", value: "" }].concat(
+                            Compositor.visibleWorkspaceSlots.map((key, i) => {
+                                const slot = String(key);
+                                return { label: "Workspace " + (i + 1) + (page.workspaceGrids?.[slot]?.[zonesFor.monitor] ? " · own" : ""),
+                                    value: slot };
+                            }))
                         onPicked: v => zonesFor.forWs = v
                     }
                     // The editor's tool (it stays picked).
@@ -101,6 +111,7 @@ Column {
                         id: editor
                         // A workspace without its own shows (and starts from) the monitor's.
                         saved: zonesFor.shown
+                        targetKey: Compositor.activity + ":" + zonesFor.forWs
                         ratio: Z.aspect(zonesFor.modelData, Theme.barHeight)
                         onSave: zones => zonesFor.save(zones)
                     }

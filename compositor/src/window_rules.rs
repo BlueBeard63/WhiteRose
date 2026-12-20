@@ -92,7 +92,8 @@ impl WhiteRose {
                 return None;
             }
             let id = outputs::info(&o).id;
-            let grid = self.tiling.settings.zones_for(ws, &id).cloned().unwrap_or_else(snap::default_grid);
+            let slot = self.workspaces.slot(ws)?;
+            let grid = self.tiling.settings.zones_for(slot, &id).cloned().unwrap_or_else(snap::default_grid);
             grid.get(usize::from(n) - 1).copied().map(|z| (o, z))
         });
         if let Some(o) = self.output_of(w).filter(|o| self.floats_on(w, ws, o)) {

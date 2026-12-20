@@ -137,6 +137,14 @@ Column {
     Section { text: "Workspaces" }
     Card {
         SettingRow {
+            title: "Dynamic workspaces"
+            subtitle: "Remove empty workspaces and keep a blank one at the end when a slot is available. Turn off to keep all nine numbered workspaces."
+            Toggle {
+                checked: Daemon.setting("windows.workspaces.dynamic", false)
+                onToggled: v => Daemon.set("windows.workspaces.dynamic", v)
+            }
+        }
+        SettingRow {
             title: "Each workspace"
             subtitle: "Default follows the layout above; SUPER+T changes the workspace you're on"
         }
@@ -152,9 +160,12 @@ Column {
                 columns: width >= 3 * 170 + 56 ? 3 : width >= 2 * 170 + 28 ? 2 : 1
                 columnSpacing: 28
                 Repeater {
-                    model: 9
+                    // Recreate rows on renumbering so an open choice can't
+                    // apply to the slot that just took its row's number.
+                    model: Compositor.visibleWorkspaceSlots
                     delegate: Item {
                         required property int index
+                        required property int modelData
                         readonly property string n: String(index + 1)
                         width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
                         height: 44
@@ -168,8 +179,8 @@ Column {
                             anchors.right: parent.right
                             label: "Workspace " + parent.n
                             options: page.choices
-                            value: page.workspaces?.[parent.n] ?? ""
-                            onPicked: v => page.setIn("windows.layout.workspaces", page.workspaces, parent.n, v)
+                            value: page.workspaces?.[parent.modelData] ?? ""
+                            onPicked: v => page.setIn("windows.layout.workspaces", page.workspaces, parent.modelData, v)
                         }
                     }
                 }

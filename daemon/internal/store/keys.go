@@ -423,6 +423,9 @@ var Known = map[string]Key{
 	})},
 	// Switching workspace slides (the compositor's workspace_slide.rs).
 	"animations.workspaceSwitch": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	// Whether the pager shows only occupied workspaces and a trailing spare.
+	"windows.workspaces.dynamic": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+
 	// Window layout (the compositor's layout/ module). The global default,
 	// then overrides per workspace ("1"-"9") and per monitor (its ID, as in
 	// "displays"); a monitor's beats a workspace's.

@@ -377,6 +377,15 @@ impl WhiteRose {
         self.overview_sync();
     }
 
+    /// The workspaces under the pointer changed while the overview was open.
+    pub(crate) fn reset_overview_targets(&mut self) {
+        self.overview.pressed = None;
+        self.overview.dragging = None;
+        self.overview.hovered = None;
+        self.overview.scroll = 0.0;
+        self.overview_changed();
+    }
+
     /// `overview.style` is off: the overview doesn't open.
     fn overview_style_off(&self) -> bool {
         self.overview_style == "off"
@@ -549,6 +558,7 @@ impl WhiteRose {
     /// Moves `w` to workspace `ws`: hidden if that isn't the one shown,
     /// shown if it is (from a hidden one: the bar's workspace strip).
     pub fn move_window_to(&mut self, w: &Window, ws: usize) {
+        let focused = self.focused_window().as_ref() == Some(w);
         if ws < self.workspaces.count() && self.workspaces.workspace_of(w) != Some(ws) {
             self.leave_group(w);
         }
@@ -564,7 +574,7 @@ impl WhiteRose {
                 self.hide(w);
             }
             self.retile();
-            if self.focused_window().as_ref() == Some(w) {
+            if focused {
                 let next = self.next_focus();
                 self.focus_window(next);
             }

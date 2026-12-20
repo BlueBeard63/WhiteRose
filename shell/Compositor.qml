@@ -17,6 +17,15 @@ Singleton {
     property int activeWorkspace: 1
     property int workspaceCount: 9
     property var occupiedWorkspaces: []
+    // Nonempty only in dynamic mode, indexed by displayed workspace number.
+    property var workspaceSlots: []
+    readonly property bool dynamicWorkspaces: workspaceSlots.length > 0
+    readonly property var visibleWorkspaceSlots: dynamicWorkspaces ? workspaceSlots : [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    function workspaceSlot(number) { return root.visibleWorkspaceSlots[number - 1] ?? 0 }
+    function workspaceNumber(slot) { return root.dynamicWorkspaces ? root.workspaceSlots.indexOf(Number(slot)) + 1 : Number(slot) }
+    function emptyWorkspace(number) {
+        return root.dynamicWorkspaces && number === root.workspaceCount && !root.occupiedWorkspaces.includes(number);
+    }
     // The active workspace's window layout on each screen, by screen name:
     // "floating", "dwindle" or "master".
     property var windowLayouts: ({})
@@ -108,7 +117,14 @@ Singleton {
     function deleteActivity(id) { send({ cmd: "delete_activity", id: id }) }
     function windowActivity(id, activity) { send({ cmd: "window_activity", id: id, activity: activity }) }
     // Window `id` to workspace `n`, wherever it is (the workspace strip).
-    function moveWindow(id, n) { send({ cmd: "move_window", id: id, n: n }) }
+    function moveWindow(id, n) {
+        if (root.dynamicWorkspaces) {
+            const slot = root.workspaceSlot(n);
+            if (slot) send({ cmd: "move_window", id, n, slot, activity: root.activity });
+        } else {
+            send({ cmd: "move_window", id, n });
+        }
+    }
     function spawn(command) { send({ cmd: "spawn", command: command }) }
     // Start an app in its own systemd scope (compositor/src/app_scope.rs:
     // running out of memory then closes that app, not the session). `appId`
@@ -170,11 +186,12 @@ Singleton {
         try { msg = JSON.parse(line); } catch (e) { console.warn("whiterose ipc: bad message", line); return; }
         switch (msg.event) {
         case "workspaces":
+            if (root.workspaceSlots.join(",") !== (msg.slots ?? []).join(",")) root.workspaceSlots = msg.slots ?? [];
             root.activeWorkspace = msg.active;
             root.workspaceCount = msg.count;
             root.occupiedWorkspaces = msg.occupied;
-            root.windowLayouts = msg.layouts ?? {};
             root.activity = msg.activity || "default";
+            root.windowLayouts = msg.layouts ?? {};
             break;
         case "activities":
             root.activities = msg;

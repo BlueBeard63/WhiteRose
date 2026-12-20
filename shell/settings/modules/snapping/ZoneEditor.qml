@@ -14,6 +14,15 @@ Item {
     id: ed
     // Its grid in windows.snap.zones, or null (it uses the default).
     property var saved: null
+    // A workspace may vanish while the pointer is down. Never carry a
+    // partially drawn zone into the next workspace or the monitor's grid.
+    property string targetKey: ""
+    onTargetKeyChanged: {
+        draft = null;
+        drawFrom = null;
+        drawing = null;
+        picked = -1;
+    }
     // width / height of the monitor below its bar.
     property real ratio: 16 / 9
     signal save(var zones)
@@ -199,8 +208,10 @@ Item {
                     cursorShape: upright ? Qt.SplitHCursor : Qt.SplitVCursor
                     Accessible.role: Accessible.Separator
                     Accessible.name: "Line " + (index + 1)
+                    property string pressedTarget
+                    onPressed: pressedTarget = ed.targetKey
                     onPositionChanged: mouse => {
-                        if (!pressed) return;
+                        if (!pressed || pressedTarget !== ed.targetKey) return;
                         const p = mapToItem(area, mouse.x, mouse.y);
                         const f = upright ? p.x / area.width : p.y / area.height;
                         ed.draft = Z.moveLine(ed.saved ?? Z.fallback(), modelData.zone, modelData.dir, f);

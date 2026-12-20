@@ -22,13 +22,18 @@ Item {
     readonly property bool strip: style === "strip"
     readonly property bool numbers: style === "numbers"
     readonly property bool previews: strip && Daemon.setting("bar.workspacePreviews", false)
-    readonly property int shown: Strip.shown(Compositor.activeWorkspace, Compositor.occupiedWorkspaces)
+    readonly property int shown: Compositor.dynamicWorkspaces ? Compositor.workspaceCount
+        : Strip.shown(Compositor.activeWorkspace, Compositor.occupiedWorkspaces)
+    function cellName(n) {
+        return "Workspace " + n + (Compositor.emptyWorkspace(n) ? " (empty)" : "");
+    }
 
     // An icon being dragged (its window), where (in this item), and the
     // workspace it's over (0: none).
     property var dragging: null
     property point dragAt: Qt.point(0, 0)
     property int dropOn: 0
+    property int mappingRevision: 0
 
     // The workspace the pointer is on, and the one previewed (after a
     // moment there; moving to another cell moves it straight away).
@@ -52,6 +57,19 @@ Item {
         }
     }
     Timer { id: previewTimer; interval: 350; onTriggered: root.previewing = root.hoverOn }
+    function cancelInteraction() {
+        ++mappingRevision;
+        dragging = null;
+        dropOn = 0;
+        hoverOn = 0;
+        previewing = 0;
+        previewTimer.stop();
+    }
+    Connections {
+        target: Compositor
+        function onWorkspaceSlotsChanged() { root.cancelInteraction(); }
+        function onActivityChanged() { root.cancelInteraction(); }
+    }
 
     // The strip's cell under `x` (in this item): its workspace, or 0.
     function cellAt(x) {
@@ -78,6 +96,9 @@ Item {
                 readonly property int number: index + 1
                 readonly property bool isActive: Compositor.activeWorkspace === number
                 readonly property bool occupied: Compositor.occupiedWorkspaces.includes(number)
+                Accessible.role: Accessible.Button
+                Accessible.name: root.cellName(number)
+                Accessible.onPressAction: Compositor.workspace(number)
 
                 anchors.verticalCenter: parent.verticalCenter
                 width: root.numbers ? Math.max(16, label.implicitWidth + 8) : isActive ? 18 : 6
@@ -89,7 +110,7 @@ Item {
                     id: label
                     visible: root.numbers
                     anchors.centerIn: parent
-                    text: parent.number
+                    text: Compositor.emptyWorkspace(parent.number) ? "+" : parent.number
                     color: parent.isActive ? Theme.bg : parent.occupied ? Theme.text : Theme.faint
                     font { family: Theme.mono; pointSize: Theme.pt(10.5); weight: parent.occupied || parent.isActive ? Font.DemiBold : Font.Normal }
                 }
@@ -118,7 +139,7 @@ Item {
                 readonly property bool target: root.dragging !== null && root.dropOn === number && root.dragging.workspace !== number
 
                 Accessible.role: Accessible.Button
-                Accessible.name: "Workspace " + number
+                Accessible.name: root.cellName(number)
                 Accessible.onPressAction: Compositor.workspace(number)
 
                 anchors.verticalCenter: parent.verticalCenter
@@ -147,7 +168,7 @@ Item {
                     spacing: 3
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: cell.number
+                        text: Compositor.emptyWorkspace(cell.number) ? "+" : cell.number
                         color: cell.isActive ? Theme.bg : cell.info.windows.length ? Theme.text : Theme.faint
                         font { family: Theme.mono; pointSize: Theme.pt(10.5); weight: Font.Medium }
                     }
@@ -177,9 +198,15 @@ Item {
                                 cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                                 property point from
                                 property bool dragged: false
-                                onPressed: m => { from = Qt.point(m.x, m.y); dragged = false }
+                                property int pressedRevision: -1
+                                onPressed: m => {
+                                    from = Qt.point(m.x, m.y);
+                                    dragged = false;
+                                    pressedRevision = root.mappingRevision;
+                                }
                                 onPositionChanged: m => {
-                                    if (!pressed || (!root.dragging && Math.hypot(m.x - from.x, m.y - from.y) < 4)) return;
+                                    if (!pressed || pressedRevision !== root.mappingRevision
+                                        || (!root.dragging && Math.hypot(m.x - from.x, m.y - from.y) < 4)) return;
                                     const p = mapToItem(root, m.x, m.y);
                                     root.dragging = icon.modelData;
                                     root.dragAt = p;
@@ -187,14 +214,14 @@ Item {
                                 }
                                 onReleased: {
                                     const w = root.dragging, n = root.dropOn;
-                                    if (!w) return;
+                                    if (!w || pressedRevision !== root.mappingRevision) return;
                                     dragged = true;
                                     root.dragging = null;
                                     root.dropOn = 0;
                                     if (n > 0 && n !== w.workspace) Compositor.moveWindow(w.id, n);
                                 }
                                 onCanceled: { root.dragging = null; root.dropOn = 0 }
-                                onClicked: if (!dragged) Compositor.focusWindow(icon.modelData.id)
+                                onClicked: if (!dragged && pressedRevision === root.mappingRevision) Compositor.focusWindow(icon.modelData.id)
                             }
                         }
                     }

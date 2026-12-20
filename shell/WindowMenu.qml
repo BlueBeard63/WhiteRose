@@ -18,6 +18,11 @@ Scope {
     readonly property string closeKeys: (Compositor.shortcuts.find(s => s.id === "close-window")?.keys ?? [])[0] ?? ""
 
     function done() { Compositor.closeWindowMenu() }
+    Connections {
+        target: Compositor
+        function onWorkspaceSlotsChanged() { if (root.menu) root.done(); }
+        function onActivityChanged() { if (root.menu) root.done(); }
+    }
 
     LazyLoader {
         active: root.menu !== null && root.screen !== null
@@ -125,7 +130,7 @@ Scope {
                                 readonly property int n: index + 1
                                 readonly property bool here: root.win?.workspace === n
                                 Accessible.role: Accessible.Button
-                                Accessible.name: "Workspace " + n
+                                 Accessible.name: "Workspace " + n + (Compositor.emptyWorkspace(n) ? " (empty)" : "")
                                 Accessible.onPressAction: chip.pick()
                                 function pick() {
                                     if (!chip.here) Compositor.moveWindow(root.menu.id, chip.n);
@@ -135,7 +140,7 @@ Scope {
                                 color: here ? Theme.pearl : chipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : "transparent"
                                 Text {
                                     anchors.centerIn: parent
-                                    text: chip.n
+                                     text: Compositor.emptyWorkspace(chip.n) ? "+" : chip.n
                                     color: chip.here ? Theme.bg : Theme.muted
                                     font { family: Theme.font; pointSize: Theme.pt(10.5); weight: Font.Medium }
                                 }

@@ -73,6 +73,7 @@ pub struct WhiteRose {
 
     pub space: Space<Window>,
     pub workspaces: Workspaces<Window>,
+    pub(crate) dynamic_workspaces: bool,
     /// Where hidden windows were, so switching back restores them.
     pub hidden_at: Vec<(Window, Point<i32, Logical>)>,
     /// Hidden windows woken from suspended while something previews them
@@ -302,6 +303,7 @@ impl WhiteRose {
             ipc,
             space: Space::default(),
             workspaces: Workspaces::new(WORKSPACES),
+            dynamic_workspaces: false,
             hidden_at: Vec::new(),
             preview_awake: Vec::new(),
             restore_geometry: Vec::new(),
@@ -426,8 +428,42 @@ impl WhiteRose {
     /// client request wait until some client happens to send one, so clicks
     /// and animation frames arrive late or seemingly at random.
     pub fn after_dispatch(&mut self) {
+        self.reconcile_workspaces();
         self.sync_x11();
         let _ = self.display_handle.flush_clients();
+    }
+
+    /// Number changes are published after a batch (open rules, drag/drop,
+    /// or close). In particular, move-and-follow gets to finish making
+    /// the destination active before removing its now empty source.
+    pub(crate) fn reconcile_workspaces(&mut self) {
+        let dynamic = self.dynamic_workspaces;
+        let pending = self.workspaces.needs_reconcile(dynamic);
+        let old_active = self.workspaces.active_slot();
+        let changed = self.workspaces.reconcile(dynamic);
+        let mut inactive_changed = false;
+        for stash in &mut self.activities.stashed {
+            inactive_changed |= stash.workspaces.reconcile(dynamic);
+        }
+        if changed {
+            // The animations and pointer targets refer to displayed numbers.
+            // Drop them before their previous number can point elsewhere.
+            self.workspace_slide = None;
+            if matches!(self.gesture, crate::gestures::Live::Workspace { .. }) {
+                self.gesture = crate::gestures::Live::None;
+            }
+            if self.workspaces.active_slot() != old_active {
+                self.close_picker();
+                self.show_active_workspace();
+                self.retile();
+                let focus = self.scratchpads.focus.clone().or_else(|| self.next_focus());
+                self.focus_window(focus);
+            }
+            self.reset_overview_targets();
+        }
+        if pending || inactive_changed {
+            self.ipc_sync();
+        }
     }
 
     /// Asks the backend for a frame. Called whenever something visible changes;
