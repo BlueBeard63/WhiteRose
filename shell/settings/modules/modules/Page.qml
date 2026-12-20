@@ -2,7 +2,6 @@
 // loaded only while it's open. Core pages can't be turned off; others can.
 // Installed modules (~/.local/share/whiterose/modules) show up here too.
 import QtQuick
-import QtQuick.Controls as Controls
 import Quickshell
 import Quickshell.Io
 import qs
@@ -39,7 +38,7 @@ Column {
         Daemon.set("settings.modules.disabled", on ? page.disabled.filter(d => d !== id) : [...page.disabled, id]);
     }
 
-    PageHeader { title: "Modules"; subtitle: "Expand a module to adjust it here, without opening another page." }
+    PageHeader { title: "Modules"; subtitle: "Turn modules on or off. Expand a module to adjust its settings here." }
 
     // Narrow (a tiled window): one figure per row.
     readonly property bool narrow: width < 560
@@ -76,7 +75,9 @@ Column {
                 required property var modelData
                 required property int index
                 readonly property bool on: modelData.core || !page.disabled.includes(modelData.id)
-                readonly property bool expanded: !!page.expanded[modelData.id] && on
+                readonly property bool hasPage: modelData.hasSettings !== false && modelData.id !== "modules"
+                readonly property bool expanded: hasPage && !!page.expanded[modelData.id] && on
+                readonly property int bodyStart: page.width < 480 ? 14 : 56
                 // Don't discard an uncommitted display edit by collapsing it.
                 readonly property bool pending: body.item?.dirty === true || body.item?.trying === true
                 width: parent.width
@@ -117,7 +118,7 @@ Column {
                         spacing: 5
                         Rectangle { visible: SettingsState.page === mod.modelData.id; width: 6; height: 6; radius: 3; color: Theme.rose; anchors.verticalCenter: parent.verticalCenter }
                         Text {
-                            text: !mod.on ? "disabled" : mod.expanded || SettingsState.page === mod.modelData.id ? "loaded" : "idle"
+                            text: !mod.on ? "disabled" : page.loaded[mod.modelData.id] || SettingsState.page === mod.modelData.id ? "loaded" : mod.hasPage ? "idle" : "enabled"
                             color: Theme.secondaryText; font { family: Theme.mono; pointSize: Theme.pt(10.5) }
                         }
                     }
@@ -128,19 +129,16 @@ Column {
                         onToggled: on => page.toggle(mod.modelData.id, on)
                     }
                     Button {
-                        text: "…"
-                        label: "Options for " + mod.modelData.name
+                        visible: mod.hasPage
+                        text: page.width >= 560 ? "Open full page" : ""
+                        icon: page.width < 560 ? "link" : ""
+                        label: "Open full page for " + mod.modelData.name
                         kind: "ghost"
-                        width: 28
-                        onClicked: moduleMenu.open()
-                        Controls.Menu {
-                            id: moduleMenu
-                            y: parent.height
-                            Controls.MenuItem { text: "Open full page"; enabled: !mod.pending; onTriggered: SettingsState.open(mod.modelData.id) }
-                        }
+                        enabled: mod.on && !mod.pending
+                        onClicked: SettingsState.open(mod.modelData.id)
                     }
                     Button {
-                        visible: mod.modelData.id !== "modules"
+                        visible: mod.hasPage
                         width: 32
                         icon: mod.expanded ? "chevUp" : "chevDown"
                         label: (mod.expanded ? "Collapse " : "Expand ") + mod.modelData.name
@@ -151,16 +149,26 @@ Column {
                     }
                 }
                 }
-                Loader {
-                    id: body
-                    width: parent.width
-                    active: mod.expanded
-                    source: active ? "file://" + mod.modelData.dir + "/Page.qml" : ""
-                    onLoaded: if ("embedded" in item) item.embedded = true
-                    onStatusChanged: page.setLoaded(mod.modelData.id, status === Loader.Ready)
+                Item {
+                    x: mod.bodyStart
+                    width: Math.max(0, mod.width - x - 14)
+                    visible: mod.expanded && body.status === Loader.Ready
+                    // An unloaded Loader can retain its previous size. Only
+                    // reserve space while its content is actually on screen.
+                    height: visible ? body.height + 24 : 0
+                    Loader {
+                        id: body
+                        y: 12
+                        width: parent.width
+                        active: mod.expanded
+                        source: active ? "file://" + mod.modelData.dir + "/Page.qml" : ""
+                        onLoaded: if ("embedded" in item) item.embedded = true
+                        onStatusChanged: page.setLoaded(mod.modelData.id, status === Loader.Ready)
+                    }
                 }
                 Loader {
-                    width: parent.width
+                    x: mod.bodyStart
+                    width: Math.max(0, mod.width - x - 14)
                     height: visible ? 54 : 0
                     visible: body.active && sourceComponent !== null && (mod.modelData.id !== "displays" || mod.pending)
                     sourceComponent: body.item?.footer ?? null

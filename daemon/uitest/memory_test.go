@@ -26,6 +26,12 @@ func TestMemorySwapReliefSetting(t *testing.T) {
 		t.Fatal("swap relief switch did not turn back on")
 	}
 	settings.WaitFor(uitest.Named("Swap"))
+	alerts := uitest.Named("Memory pop-ups").Role("combo box")
+	settings.ScrollTo(alerts.Described("Critical only"))
+	settings.Click(alerts)
+	settings.Activate(uitest.Named("Off").Role("menu item"))
+	s.WaitSetting("memory.alerts", "off")
+	settings.WaitFor(alerts.Described("Off"))
 	autoClose := uitest.Named("Close apps when memory runs out").Role("check box")
 	if settings.ScrollTo(autoClose).Checked() {
 		t.Fatal("automatic app closure must be an explicit opt-in")

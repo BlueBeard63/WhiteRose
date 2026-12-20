@@ -9,8 +9,9 @@ package main
 //   - An app growing steadily for 10 minutes while not focused, or holding
 //     more than half of memory, is a suspect. This is informational: observing
 //     growth must never silently change the kernel's kill order.
-//   - Tight: the island names the worst app ("Firefox is using 6.2 GB and
-//     still growing") with Close and Not now (memory_warning events).
+//   - Tight: pressure and app use are visible in Settings and Task manager,
+//     without opening the island. Sustained critical pressure can open it
+//     once per episode, with a link to Task manager (memory_warning).
 //   - Critical (everything stalling, or under 3% left) and memory.autoClose
 //     on: the worst unprotected app is closed by itself (asked, then made
 //     after 3 s), a crash record is written (so it can be reported like a
@@ -50,18 +51,18 @@ type memWatch struct {
 	terminal  string
 	now       func() time.Time
 
-	mu            sync.Mutex
-	tr            memwatch.Tracker
-	level         memwatch.Level
-	apps          []memwatch.App
-	suspects      map[string]bool      // informational only, never changes oom_score_adj
-	snoozed       map[string]time.Time // Not now: not named again until
-	warned        map[string]time.Time // last named
-	lastRead      time.Time
-	avail         int64
-	total         int64
-	criticalSince time.Time
-	wake          chan struct{}
+	mu             sync.Mutex
+	tr             memwatch.Tracker
+	level          memwatch.Level
+	apps           []memwatch.App
+	suspects       map[string]bool // informational only, never changes oom_score_adj
+	lastRead       time.Time
+	avail          int64
+	total          int64
+	criticalSince  time.Time
+	recoveredSince time.Time
+	warnedEpisode  bool
+	wake           chan struct{}
 	// The warning showing (nil: none): a shell that connects, or restarts,
 	// asks for it (memory_warning).
 	current map[string]any
@@ -89,9 +90,9 @@ func newMemWatch(st *store.Store, broadcast func(any)) *memWatch {
 	return &memWatch{
 		slice: slice,
 		proc:  "/proc", st: st, broadcast: broadcast, terminal: defaultTerminal(), now: time.Now,
-		suspects: map[string]bool{}, snoozed: map[string]time.Time{}, warned: map[string]time.Time{},
-		wake:  make(chan struct{}, 1),
-		state: stateHome(), version: runningVersion(),
+		suspects: map[string]bool{},
+		wake:     make(chan struct{}, 1),
+		state:    stateHome(), version: runningVersion(),
 	}
 }
 
@@ -120,6 +121,25 @@ func (m *memWatch) autoClose() bool {
 		_ = m.st.GetInto("memory.autoClose", &on)
 	}
 	return on
+}
+
+func (m *memWatch) alertsEnabled() bool {
+	mode := "critical"
+	if m.st != nil {
+		_ = m.st.GetInto("memory.alerts", &mode)
+	}
+	return mode == "critical"
+}
+
+// Clear only a live pressure warning, not a notice that an app was closed.
+func (m *memWatch) clearWarningLocked() {
+	if m.current == nil || m.current["event"] != "memory_warning" {
+		return
+	}
+	m.current = nil
+	if m.broadcast != nil {
+		m.broadcast(map[string]any{"event": "memory_warning_cleared"})
+	}
 }
 
 // (Trying it out: WHITEROSE_APP_SLICE points the watcher at a made-up
@@ -253,8 +273,8 @@ func (m *memWatch) check() {
 		m.swapStatus, m.swapTracker = memwatch.SwapStatus{}, memwatch.SwapTracker{}
 	}
 	if m.swapStatus.Stalling {
-		// Active swap plus memory/disk stalls merits a warning, not a kill
-		// merely because cold pages occupy most of the swap device.
+		// Active swap plus memory/disk stalls is worth reporting in
+		// diagnostics, but only independent memory pressure can be critical.
 		m.level = max(m.level, memwatch.Tight)
 	}
 	// (Trying it out: WHITEROSE_MEMORY_LEVEL=tight acts as if memory were
@@ -292,63 +312,50 @@ func (m *memWatch) check() {
 	for _, s := range m.tr.Suspects(apps, total, focused, m.protected) {
 		m.suspects[s.Unit] = true
 	}
-	if level < memwatch.Tight {
-		m.current = nil
+	alerts := m.alertsEnabled()
+	if !alerts || level != memwatch.Critical {
+		m.clearWarningLocked()
+	}
+	if level != memwatch.Critical {
+		if m.recoveredSince.IsZero() {
+			m.recoveredSince = now
+		}
+		// Don't rearm on one sample around the critical threshold.
+		if now.Sub(m.recoveredSince) >= 12*time.Second {
+			m.warnedEpisode = false
+		}
 		return
 	}
-	// A warning about an app that has since closed is moot (a notice that
-	// one was closed stays until it's answered).
-	if m.current != nil && m.current["event"] == "memory_warning" {
-		unit := m.current["app"].(memwatch.Suspect).Unit
-		if unit != "" && !hasApp(apps, unit) {
-			m.current = nil
-		}
+	m.recoveredSince = time.Time{}
+	if now.Sub(m.criticalSince) < 6*time.Second {
+		return
 	}
-	w, ok := m.tr.Worst(apps, total, focused, m.protected)
-	if !ok || !memwatch.WorthClosing(w.Bytes, total) {
-		// A build/container outside app.slice is not an excuse to blame a
-		// small foreground app or offer a destructive "Close" action.
-		reason := "pressure"
-		if swapStatus.Stalling {
-			reason = "swap"
-		}
-		w = memwatch.Suspect{Reason: reason}
-	}
-	// Critical: closed by itself (not snoozable: the session is at stake).
-	// Right after one, nothing more: the memory needs a moment to come back.
-	if level == memwatch.Critical && m.autoClose() && memwatch.WorthClosing(w.Bytes, total) {
-		if now.Sub(m.criticalSince) >= 6*time.Second && now.Sub(m.lastClosed) >= 15*time.Second {
-			m.forceClose(w, now, avail, total)
+	if m.autoClose() && now.Sub(m.lastClosed) >= 15*time.Second {
+		if w, ok := m.tr.Worst(apps, total, focused, m.protected); ok && memwatch.WorthClosing(w.Bytes, total) &&
+			m.forceClose(w, now, avail, total) {
 			return
 		}
 	}
-	if now.Before(m.snoozed[w.Unit]) || now.Sub(m.warned[w.Unit]) < 2*time.Minute {
+	if !alerts || m.warnedEpisode || m.current != nil {
 		return
 	}
-	m.warned[w.Unit] = now
-	m.current = map[string]any{"event": "memory_warning", "level": level.String(), "app": w,
+	m.warnedEpisode = true
+	m.current = map[string]any{"event": "memory_warning", "level": level.String(),
+		"app":       memwatch.Suspect{Reason: "pressure"},
 		"available": avail, "total": total, "swap": swapStatus}
 	if m.broadcast != nil {
 		m.broadcast(m.current)
 	}
 }
 
-func hasApp(apps []memwatch.App, unit string) bool {
-	for _, a := range apps {
-		if a.Unit == unit {
-			return true
-		}
-	}
-	return false
-}
-
 // forceClose closes app w as memory runs out (called with m.mu held): a
 // crash record for the report flow, then close, then the island told.
-func (m *memWatch) forceClose(w memwatch.Suspect, now time.Time, avail, total int64) {
+func (m *memWatch) forceClose(w memwatch.Suspect, now time.Time, avail, total int64) bool {
 	if err := m.closeLocked(w.App, 3*time.Second); err != nil {
-		return
+		return false
 	}
 	m.lastClosed = now
+	m.warnedEpisode = true
 	id, err := crash.Write(m.state, crash.Record{What: crash.Memory, App: w.ID, Version: m.version, Time: now.UnixMilli()}, nil)
 	if err != nil {
 		id = ""
@@ -357,6 +364,7 @@ func (m *memWatch) forceClose(w memwatch.Suspect, now time.Time, avail, total in
 	if m.broadcast != nil {
 		m.broadcast(m.current)
 	}
+	return true
 }
 
 // close is the warning's explicit Close action: graceful, without a hidden
@@ -409,13 +417,6 @@ func (m *memWatch) closeLocked(a memwatch.App, wait time.Duration) error {
 	return nil
 }
 
-// answered: the island's warning was answered (Close or Not now).
-func (m *memWatch) answered() {
-	m.mu.Lock()
-	m.current = nil
-	m.mu.Unlock()
-}
-
 func (m *memWatch) poke() {
 	select {
 	case m.wake <- struct{}{}:
@@ -464,7 +465,7 @@ func (m *memWatch) run() {
 		m.check()
 		m.mu.Lock()
 		every := 30 * time.Second
-		if m.level >= memwatch.Tight {
+		if m.level >= memwatch.Tight || (m.warnedEpisode && !m.recoveredSince.IsZero()) {
 			every = 3 * time.Second
 		}
 		m.mu.Unlock()
@@ -494,17 +495,20 @@ func (m *memWatch) ops() map[string]func(server.Request) (any, error) {
 			}
 			return nil, err
 		},
-		// Not now: not named again for 10 minutes.
+		// Dismiss the whole episode, regardless of which app is using memory.
 		"memory_snooze": func(r server.Request) (any, error) {
-			m.answered()
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			m.snoozed[r.Name] = m.now().Add(10 * time.Minute)
+			m.clearWarningLocked()
 			return nil, nil
 		},
 		// The notice that an app was closed: seen (OK, or Report).
 		"memory_seen": func(server.Request) (any, error) {
-			m.answered()
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.current != nil && m.current["event"] == "memory_closed" {
+				m.current = nil
+			}
 			return nil, nil
 		},
 		// The warning showing, if any (a shell that just connected).

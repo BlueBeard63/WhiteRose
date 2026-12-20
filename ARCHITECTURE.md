@@ -48,6 +48,7 @@ How the parts talk to each other:
 - Use blur sparingly.
 - In QML, run timers and animations (for example the media EQ) only while they are visible and relevant.
 - Memory pressure is not free RAM: use `MemAvailable`, PSI and swap activity. Warning-only mode does not adjust OOM scores. Growth is informational, not proof of a leak.
+- Routine memory pressure and swap activity stay in Settings and Task manager. The island warns once per sustained critical episode, without suggesting a specific app to close. Memory pop-ups can be disabled without changing monitoring or the separate automatic-closure setting.
 - Memory protection and Task manager recognize Snap as well as native/Flatpak app scopes. Memory-close actions share Task manager's identity/pidfd gate; manual Close does not escalate. Opted-in automatic closure waits for six seconds of critical pressure and rechecks pressure and protection before force end. Linux OOM decisions remain independent.
 
 ### What QuickShell needs from the compositor

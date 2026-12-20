@@ -10,7 +10,7 @@ Singleton {
     id: root
 
     // [{ id, name, description, icon, category, order, version, core, keywords, dir, builtin,
-    //    pages? [{ id, name, icon, file, keywords }] }]: a module's sub-pages.
+    //    hasSettings?, settingsPage?, pages? [{ id, name, icon, file, keywords }] }].
     property var modules: []
     // A count beside a page in the sidebar ({ updates: 1 }).
     property var badges: ({})
@@ -30,7 +30,7 @@ Singleton {
     }
     Component.onCompleted: if (Daemon.connected) Daemon.request({ op: "updates" }, v => { if (v) root.updatesBadge(v) })
     readonly property var disabled: Daemon.setting("settings.modules.disabled", [])
-    readonly property var enabled: modules.filter(m => m.core || !disabled.includes(m.id))
+    readonly property var enabled: modules.filter(m => m.hasSettings !== false && (m.core || !disabled.includes(m.id)))
     readonly property string userModules: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/whiterose/modules"
 
     // Asked in place (Dialog.qml): where strips and sub-pages go (set by
@@ -51,9 +51,12 @@ Singleton {
     function open(id) {
         if (!id) return;
         const [m, s] = String(id).split("/");
-        if (modules.some(x => x.id === m)) {
+        const target = modules.find(x => x.id === m);
+        if (target?.hasSettings === false) {
+            if (target.settingsPage && enabled.some(x => x.id === target.settingsPage)) open(target.settingsPage);
+        } else if (target) {
             page = m;
-            sub = (modules.find(x => x.id === m).pages ?? []).some(p => p.id === s) ? s : "";
+            sub = (target.pages ?? []).some(p => p.id === s) ? s : "";
         } else wanted = id;
     }
     // A page switched off while open: go to the first one still on.

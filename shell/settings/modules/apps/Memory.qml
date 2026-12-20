@@ -14,6 +14,7 @@ Column {
     spacing: 16
 
     property var st: null
+    property bool copied: false
     readonly property var kept: Daemon.setting("memory.protected", [])
 
     function refresh() {
@@ -35,11 +36,20 @@ Column {
 
     PageHeader {
         title: "Memory"
-        subtitle: "WhiteRose warns when memory is tight. Automatically closing apps is optional and off by default."
+        subtitle: "Routine memory and swap activity stays here. Automatically closing apps is optional and off by default."
     }
 
     // How it stands.
     Card {
+        SettingRow {
+            title: "Memory pop-ups"
+            subtitle: "Show at most one warning when memory pressure stays critical."
+            Choice {
+                value: Daemon.setting("memory.alerts", "critical")
+                options: [{ label: "Critical only", value: "critical" }, { label: "Off", value: "off" }]
+                onPicked: v => Daemon.set("memory.alerts", v)
+            }
+        }
         SettingRow {
             divider: false
             title: "In use"
@@ -55,6 +65,29 @@ Column {
                     height: parent.height; radius: 3
                     width: page.st && page.st.total > 0 ? parent.width * Math.min(1, (page.st.total - page.st.available) / page.st.total) : 0
                     color: page.st?.level === "calm" ? Theme.muted : Theme.rose
+                }
+            }
+        }
+    }
+
+    TextEdit { id: diagnosticText; visible: false; textFormat: TextEdit.PlainText }
+    Timer { id: copiedTimer; interval: 1800; onTriggered: page.copied = false }
+    Card {
+        SettingRow {
+            divider: false
+            title: "Diagnostics"
+            subtitle: "Copy memory and swap measurements without app names or file paths."
+            Button {
+                text: page.copied ? "Copied" : "Copy memory diagnostics"
+                label: "Copy memory diagnostics"
+                enabled: page.st !== null
+                onClicked: {
+                    diagnosticText.text = Mem.diagnostics(page.st);
+                    diagnosticText.selectAll();
+                    diagnosticText.copy();
+                    diagnosticText.deselect();
+                    page.copied = true;
+                    copiedTimer.restart();
                 }
             }
         }
@@ -117,9 +150,9 @@ Column {
                 title: page.nameOf(modelData.id)
                 subtitle: Mem.size(modelData.bytes)
                     + (modelData.growing ? " · growing steadily" : "")
-                    + (modelData.suspect ? " · first to close" : "")
+                    + (modelData.suspect && Daemon.setting("memory.autoClose", false) ? " · eligible for automatic closure" : "")
                     + (modelData.kept === "terminal" ? " · your terminal, always kept" : "")
-                subtitleColor: modelData.suspect ? Theme.rose : Theme.muted
+                subtitleColor: modelData.suspect && Daemon.setting("memory.autoClose", false) ? Theme.rose : Theme.muted
                 Toggle {
                     label: "Keep " + appRow.title + " running"
                     checked: appRow.modelData.kept !== ""

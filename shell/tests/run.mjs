@@ -29,7 +29,7 @@ const W = load("Wallpapers.js", ["builtin", "isBuiltin", "expand", "tildify", "p
 const Shot = load("Shot.js", ["fromDrag", "clampMove", "resize", "toRegion", "windowAt", "sizeLabel"]);
 const U = load("settings/modules/users/Users.js", ["suggestName", "nameProblem", "passwordProblem", "lastSeen", "fingers", "fingerName", "nextFinger", "enrollText", "enrollFraction"]);
 const Rep = load("Report.js", ["kinds", "areas", "pickSnapshot", "kindFor", "whereFor", "areaOptions", "titleFor", "newDraft", "fill", "snapshotLabel", "canGoOn", "crashToPrompt", "promptText"]);
-const Mem = load("Memory.js", ["size", "warningText", "appName", "closedText"]);
+const Mem = load("Memory.js", ["size", "warningText", "appName", "closedText", "diagnostics"]);
 const Up = load("settings/modules/updates/Updates.js", ["ago", "day", "headline", "badge", "note", "fraction", "filterSeries", "seriesNote", "releaseFacts", "releaseAction", "newestRelease"]);
 const F = load("../apps/files/qml/Format.js", ["size", "date", "kind", "click", "eta", "stemLength", "fullDate", "exactSize", "hasBit", "withBit", "sumMatch", "pathsAs", "groupName", "fileUrl"]);
 const Ph = load("../apps/notepad/qml/Placeholder.js", ["text"]);
@@ -56,20 +56,20 @@ function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
 
-test("swap pressure warning does not blame an arbitrary app or suggest clearing swap", () => {
-    const text = Mem.warningText({ app: { reason: "swap" } }, "Calculator");
-    assert.equal(text[0], "Swapping is slowing the desktop");
-    assert.ok(text[1].includes("Pause heavy background jobs"));
-    assert.ok(!text.join(" ").includes("Calculator"));
-    assert.ok(!text.join(" ").includes("Anything unsaved"));
+test("a critical memory warning sends people to Task Manager, not to a close action", () => {
+    const text = Mem.warningText({ app: { reason: "growing" } }, "Firefox");
+    assert.equal(text[0], "Memory pressure is critical");
+    assert.ok(text[1].includes("Task Manager"));
+    assert.ok(!text.join(" ").includes("Firefox"));
 });
-test("unattributed memory pressure does not blame small apps or promise a leak", () => {
-    const text = Mem.warningText({ app: { reason: "pressure" } }, "Calculator");
-    assert.ok(text[1].includes("virtual machines"));
-    assert.ok(!text.join(" ").includes("Calculator"));
-    const growth = Mem.warningText({ app: { reason: "growing", bytes: 2 ** 30 } }, "Firefox");
-    assert.ok(growth[1].includes("not necessarily a memory leak"));
-    assert.ok(growth[1].includes("without forcing"));
+test("memory diagnostics describe active swap without copying app details", () => {
+    const text = Mem.diagnostics({ level: "tight", available: 1 << 30, total: 8 * 2 ** 30,
+        swap: { used: 2 ** 30, total: 2 * 2 ** 30, stalling: true, read_rate: 1 << 20 },
+        swap_relief: "io_busy", apps: [{ id: "Firefox", title: "private" }] });
+    assert.ok(text.includes("Memory available: 1024 MiB of 8192 MiB"));
+    assert.ok(text.includes("tight (active swapping with stalls)"));
+    assert.ok(text.includes("1 MiB/s in"));
+    assert.ok(!text.includes("Firefox") && !text.includes("private"));
 });
 test("drive mount completion only navigates its requesting pane", () => {
     const pane = { path: "/home/me" };
@@ -1436,11 +1436,6 @@ test("memory warning words", () => {
     assert.equal(Mem.size(6.2 * GB), "6.2 GB");
     assert.equal(Mem.size(12.4 * GB), "12 GB");
     assert.equal(Mem.size(850 * (1 << 20)), "850 MB");
-    assert.equal(Mem.warningText({ app: { bytes: 6.2 * GB, growing: true, reason: "growing" } }, "Firefox")[0], "Firefox is using 6.2 GB and still growing");
-    assert.equal(Mem.warningText({ app: { bytes: 9 * GB, reason: "half" } }, "Code")[0], "Code is using 9 GB, more than half of memory");
-    const [t, x] = Mem.warningText({ app: { bytes: 2.1 * GB, reason: "biggest" } }, "Files");
-    assert.equal(t, "Memory is nearly full");
-    assert.ok(x.startsWith("Files is using the most (2.1 GB)."));
 });
 
 test("notepad's empty documents say what they are", () => {
