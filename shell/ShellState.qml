@@ -6,7 +6,7 @@
 //   qs -p shell ipc call notifications toggle|open|close
 //   qs -p shell ipc call calendar toggle|open|close
 //   qs -p shell ipc call session lock
-//   qs -p shell ipc call zones edit <monitor id> <workspace 1-9 or ""> <tool>
+//   qs -p shell ipc call zones edit <monitor id> <workspace slot or ""> <tool>
 //   qs -p shell ipc call zones done
 pragma Singleton
 import QtQuick
@@ -70,7 +70,7 @@ Singleton {
 
     // A monitor's snap zones edited on screen (Settings › Snapping, "Edit on
     // screen"): { monitor: its Compositor.outputs id, ws: "" for all
-    // workspaces' grid or "1"-"9" for one's own, tool }, or null. The zones
+    // workspaces' grid or a stable slot key for one's own, tool }, or null. The zones
     // are drawn over that monitor (ZonesOverlay.qml) and the tools are in
     // its island (island/zones.qml). Ending it any way ends both.
     property var zones: null
@@ -88,6 +88,13 @@ Singleton {
     }
     function zonesTool(tool) { if (zones) zones = Object.assign({}, zones, { tool }) }
     function endZones() { if (islandView === "zones") close(); zones = null }
+    Connections {
+        target: Compositor
+        function onWorkspaceSlotsChanged() {
+            if (root.zones?.ws && !Compositor.workspaceNumber(root.zones.ws)) root.endZones();
+        }
+        function onActivityChanged() { if (root.zones) root.endZones(); }
+    }
     // Another view (or none) taking the island ends the editing.
     onIslandViewChanged: {
         if (islandView !== "zones") zones = null;
@@ -236,12 +243,13 @@ Singleton {
     // kept for this workspace (island/layoutnote.qml). Switching workspaces
     // isn't a change. { workspace, layout, kept, byDefault }
     property var layoutNote: null
-    property var layoutSeen: ({ workspace: 0, layouts: {} })
+    property var layoutSeen: ({ slot: 0, activity: "", layouts: {} })
     function noteLayout() {
         const ws = Compositor.activeWorkspace, now = Compositor.windowLayouts;
+        const slot = Compositor.workspaceSlot(ws), activity = Compositor.activity;
         const before = layoutSeen;
-        layoutSeen = { workspace: ws, layouts: now };
-        if (before.workspace !== ws) return;
+        layoutSeen = { slot, activity, layouts: now };
+        if (before.slot !== slot || before.activity !== activity) return;
         const out = Object.keys(now).find(o => before.layouts[o] !== undefined && before.layouts[o] !== now[o]);
         if (!out) return;
         const byDefault = Daemon.setting("windows.layout", "floating");
@@ -254,6 +262,7 @@ Singleton {
     Connections {
         target: Compositor
         function onWindowLayoutsChanged() { root.noteLayout() }
+        function onWorkspaceSlotsChanged() { if (root.islandView === "layoutnote") root.close(); }
     }
     // The keyring is locked after a fingerprint login (island/keyring.qml):
     // asked once a login, over nothing but the idle island. Not now (or

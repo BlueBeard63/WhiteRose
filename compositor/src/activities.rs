@@ -285,6 +285,9 @@ impl WhiteRose {
         self.retile();
         let focus = self.scratchpads.focus.clone().or_else(|| self.next_focus());
         self.focus_window(focus);
+        if self.dynamic_workspaces {
+            self.reset_overview_targets();
+        }
         let current = self.activities.current.clone();
         self.daemon_request(serde_json::json!({"op": "set", "key": "activities.current", "value": current}));
         self.ipc_sync();
@@ -293,7 +296,7 @@ impl WhiteRose {
 
     /// Shows the shown workspace's windows (not minimised ones, nor a
     /// group's hidden tabs).
-    fn show_active_workspace(&mut self) {
+    pub(crate) fn show_active_workspace(&mut self) {
         for w in self.workspaces.active_windows().to_vec() {
             if !self.minimized.contains(&w)
                 && !self.tiling.groups.is_hidden(&w)

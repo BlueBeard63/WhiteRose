@@ -42,6 +42,7 @@ pub(crate) const TILED: [ToplevelState; 4] =
 /// The tiles of one workspace on one output.
 #[derive(Debug)]
 pub struct TileSet {
+    /// Stable workspace slot, not its position in the pager.
     pub workspace: usize,
     pub output: Output,
     pub tiling: Tiling<Window>,
@@ -148,7 +149,8 @@ impl WhiteRose {
     /// The layout of workspace `ws` (0-based) on `output`.
     pub fn layout_of(&self, ws: usize, output: &Output) -> Layout {
         let id = outputs::info(output).id;
-        self.tiling.settings.layout_for(ws, Some(id.as_str()).filter(|i| !i.is_empty()))
+        let slot = self.workspaces.slot(ws).unwrap_or(ws);
+        self.tiling.settings.layout_for(slot, Some(id.as_str()).filter(|i| !i.is_empty()))
     }
 
     /// The tiles `w` is in, if it's tiled.
@@ -168,17 +170,28 @@ impl WhiteRose {
     /// the windows on screen, and places them.
     pub fn retile(&mut self) {
         let ws = self.workspaces.active();
+        let slot = self.workspaces.active_slot();
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         // An output that's gone takes its trees with it; its windows join
         // the trees of the outputs they're on now.
         self.tiling.sets.retain(|s| outputs.contains(&s.output));
+        // A drag from another workspace can move a window whose old
+        // workspace isn't visible to reconcile its tree any more.
+        for set in &mut self.tiling.sets {
+            let members = self.workspaces.windows_in_slot(set.workspace);
+            for w in set.tiling.windows() {
+                if !members.contains(&w) {
+                    set.tiling.remove(&w);
+                }
+            }
+        }
 
         let mut tiled: Vec<Window> = Vec::new();
         let mut strips: Vec<Strip> = Vec::new();
         let mut placed: Vec<(Window, Rectangle<i32, Logical>)> = Vec::new();
         for o in &outputs {
             let layout = self.layout_of(ws, o);
-            let set = self.tiling.sets.iter().position(|s| s.workspace == ws && s.output == *o);
+            let set = self.tiling.sets.iter().position(|s| s.workspace == slot && s.output == *o);
             if layout == Layout::Floating {
                 if let Some(i) = set {
                     self.tiling.sets.remove(i);
@@ -193,7 +206,7 @@ impl WhiteRose {
                 .iter()
                 .filter(|w| self.space.element_location(w).is_some() && self.tileable(w))
                 .filter(|w| match self.tile_set_of(w) {
-                    Some(s) => s.workspace == ws && s.output == *o,
+                    Some(s) => s.workspace == slot && s.output == *o,
                     None => self.output_of(w).as_ref() == Some(o),
                 })
                 .cloned()
@@ -208,7 +221,7 @@ impl WhiteRose {
                 }
                 None => {
                     let tiling = Tiling::new(layout, settings, []).expect("layout isn't floating");
-                    self.tiling.sets.push(TileSet { workspace: ws, output: o.clone(), tiling });
+                    self.tiling.sets.push(TileSet { workspace: slot, output: o.clone(), tiling });
                     self.tiling.sets.len() - 1
                 }
             };
@@ -244,7 +257,7 @@ impl WhiteRose {
                 tiled.push(w);
             }
         }
-        self.animate_strips(ws, &mut strips);
+        self.animate_strips(slot, &mut strips);
         self.tiling.strips = strips;
         self.tiling.placed = placed;
 
@@ -472,7 +485,7 @@ impl WhiteRose {
     /// (video/F11): it stays full until the user exits it. Ordinary retile,
     /// gap changes and unrelated monitor overrides must not unmaximize apps.
     fn restore_maximized_for_layout(&mut self, before: &layout::Settings) {
-        let ws = self.workspaces.active();
+        let ws = self.workspaces.active_slot();
         let windows: Vec<_> = self.workspaces.active_windows().to_vec();
         for w in windows {
             if !Self::has_state(&w, ToplevelState::Maximized)
@@ -541,7 +554,7 @@ impl WhiteRose {
 
     /// The visible workspace's tiled area under `pos`, as a set index.
     fn tiled_area_at(&self, pos: Point<f64, Logical>) -> Option<usize> {
-        let ws = self.workspaces.active();
+        let ws = self.workspaces.active_slot();
         self.tiling.sets.iter().position(|s| s.workspace == ws && self.usable_area_on(&s.output).to_f64().contains(pos))
     }
 
@@ -791,6 +804,7 @@ impl WhiteRose {
     /// the layout it's on now.
     pub fn next_window_layout(&mut self, output: Option<&str>) {
         let ws = self.workspaces.active();
+        let slot = self.workspaces.active_slot();
         let named = output.and_then(|n| self.space.outputs().find(|o| o.name() == n).cloned());
         let output =
             named.or_else(|| self.focused_window().and_then(|w| self.output_of(&w))).or_else(|| self.pointer_output());
@@ -808,9 +822,9 @@ impl WhiteRose {
             // Back to the default: the override goes, so the workspace
             // follows Settings again (rather than keeping a copy of it).
             if next == s.global {
-                s.workspaces.remove(&ws);
+                s.workspaces.remove(&slot);
             } else {
-                s.workspaces.insert(ws, next);
+                s.workspaces.insert(slot, next);
             }
             let map: serde_json::Map<String, Value> =
                 s.workspaces.iter().map(|(w, l)| ((w + 1).to_string(), Value::from(l.as_str()))).collect();
