@@ -30,15 +30,18 @@ type Record struct {
 }
 
 type Status struct {
-	User       string          `json:"user"`
-	UID        uint32          `json:"uid"`
-	Revision   string          `json:"revision"`
-	Primary    bool            `json:"primary"`
-	Spare      bool            `json:"spare"`
-	Enabled    map[string]bool `json:"enabled"`
-	Integrated map[string]bool `json:"integrated"`
-	Tools      bool            `json:"tools"`
-	Recovery   bool            `json:"recovery"`
+	User       string            `json:"user"`
+	UID        uint32            `json:"uid"`
+	Revision   string            `json:"revision"`
+	Primary    bool              `json:"primary"`
+	Spare      bool              `json:"spare"`
+	Enabled    map[string]bool   `json:"enabled"`
+	Integrated map[string]bool   `json:"integrated"`
+	CanSetup   map[string]bool   `json:"can_setup"`
+	SetupError map[string]string `json:"setup_error"`
+	CanInstall bool              `json:"can_install"`
+	Tools      bool              `json:"tools"`
+	Recovery   bool              `json:"recovery"`
 }
 
 // Registration accepts exactly one native pamu2fcfg ES256 credential. The

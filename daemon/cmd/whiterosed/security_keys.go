@@ -41,9 +41,9 @@ func keyToolsAvailable() bool {
 	return keyRecoveryAvailable() && keyFilesExist(enroller, "/usr/share/whiterose/pam-u2f.conf", pamDir+"/whiterose-security-key-verify")
 }
 
-// Only a named, service-local include is supported. Never change the vendor
-// PAM files, common-auth, system-auth, SSH, or disk-unlock configuration.
-func keyIntegration() map[string]bool {
+// Keep explicitly installed, site-managed includes separate from managed
+// profiles. WhiteRose never edits a service with a manually added include.
+func manualKeyIntegration() map[string]bool {
 	services := map[string][]string{
 		"signin": {"gdm-password", "sddm", "lightdm"},
 		"sudo":   {"sudo"},
@@ -83,7 +83,21 @@ func securityKeyStatus(_ server.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	st.Recovery, st.Integrated = keyRecoveryAvailable(), keyIntegration()
+	pam := securitykeys.SystemPAM()
+	st.Recovery, st.Integrated = keyRecoveryAvailable(), manualKeyIntegration()
+	st.CanSetup, st.SetupError = map[string]bool{}, map[string]string{}
+	st.CanInstall = pam.UbuntuSupported() && keyFilesExist("/usr/bin/apt-get")
+	for _, scope := range []string{"signin", "sudo", "polkit"} {
+		if st.Integrated[scope] {
+			continue
+		}
+		installed, err := pam.Availability(scope)
+		if err != nil {
+			st.SetupError[scope] = err.Error()
+		} else {
+			st.CanSetup[scope], st.Integrated[scope] = true, installed
+		}
+	}
 	if keyToolsAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -130,32 +144,42 @@ func cmdSecurityKeysRoot(args []string, stdout, stderr io.Writer) int {
 	if os.Geteuid() != 0 {
 		return fail(errors.New("administrator authorization is required"))
 	}
+	pam := securitykeys.SystemPAM()
+	if len(args) == 1 && args[0] == "install-tools" {
+		if !pam.UbuntuSupported() {
+			return fail(errors.New("automatic tool installation is available on Ubuntu 26.04 only"))
+		}
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			return fail(errors.New("run tool installation in an interactive terminal"))
+		}
+		defer tty.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		if err := keyTool(ctx, tty, "/usr/bin/apt-get", "--no-remove", "--no-install-recommends",
+			"install", "libpam-u2f", "pamu2fcfg", "pamtester").Run(); err != nil {
+			return fail(fmt.Errorf("couldn't install the Security Keys tools: %w", err))
+		}
+		return 0
+	}
 	if len(args) < 3 || len(args) > 4 || (args[0] == "revoke") != (len(args) == 4) {
-		return fail(errors.New("use enroll|verify USER primary|spare, revoke USER primary|spare other-key|password, or enable|disable USER lock|signin|sudo|polkit"))
+		return fail(errors.New("use install-tools, enroll|verify USER primary|spare, revoke USER primary|spare other-key|password, or enable|disable USER lock|signin|sudo|polkit"))
 	}
 	op, name, target := args[0], args[1], args[2]
-	if !securitykeys.ValidAccount(name) {
-		return fail(errors.New("choose a non-root local user"))
-	}
-	// Require the target in the local passwd file, not an LDAP identity.
-	local, err := os.ReadFile("/etc/passwd")
+	uid, err := pam.LocalUID(name)
 	if err != nil {
 		return fail(err)
 	}
-	var localUID string
-	for _, line := range strings.Split(string(local), "\n") {
-		fields := strings.Split(line, ":")
-		if len(fields) == 7 && fields[0] == name {
-			localUID = fields[2]
-			break
+	automatic := op == "enable" && target != "lock" && !manualKeyIntegration()[target]
+	if op == "enable" {
+		if target == "lock" && !keyFilesExist(pamDir+"/whiterose-security-key-lock") {
+			return fail(errors.New("install the packaged WhiteRose screen unlock profile"))
 		}
-	}
-	uid, err := strconv.ParseUint(localUID, 10, 32)
-	if err != nil || uid == 0 {
-		return fail(errors.New("choose a non-root local user"))
-	}
-	if op == "enable" && !keyIntegration()[target] {
-		return fail(errors.New("this service has not been integrated by an administrator"))
+		if automatic {
+			if _, err := pam.Availability(target); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	recoverPassword := op == "revoke" && args[3] == "password"
 	if recoverPassword && !keyRecoveryAvailable() {
@@ -181,10 +205,10 @@ func cmdSecurityKeysRoot(args []string, stdout, stderr io.Writer) int {
 	store := securitykeys.SystemStore()
 	if err := store.Locked(func(all map[string]securitykeys.Record) error {
 		r := all[name]
-		if r.UID != 0 && r.UID != uint32(uid) {
+		if r.UID != 0 && r.UID != uid {
 			return errors.New("the local account UID changed; an administrator must remove its stale mapping")
 		}
-		r.UID = uint32(uid)
+		r.UID = uid
 		next, err := securitykeys.ChangeRecord(r, change, func() (string, error) {
 			fmt.Fprintln(tty, "Connect only the key for this slot. Use a different physical key for the other slot.")
 			fmt.Fprintln(tty, "Enter that key's FIDO2 PIN, then touch the key.")
@@ -213,12 +237,38 @@ func cmdSecurityKeysRoot(args []string, stdout, stderr io.Writer) int {
 		if err != nil || op == "verify" {
 			return err
 		}
+		if automatic {
+			// Install while all new paths still fall back to the password.
+			// Only publish this account's mapping after setup completes.
+			if err := pam.Install(target); err != nil {
+				return err
+			}
+		}
 		if next.Primary == "" && next.Spare == "" {
 			delete(all, name)
 		} else {
 			all[name] = next
 		}
-		return store.Publish(all)
+		if err := store.Publish(all); err != nil {
+			return err
+		}
+		for _, scope := range []string{"signin", "sudo", "polkit"} {
+			if !(op == "disable" && target == scope) && !(r.Enabled[scope] && !next.Enabled[scope]) {
+				continue
+			}
+			inUse := false
+			for _, user := range all {
+				inUse = inUse || user.Enabled[scope]
+			}
+			if !inUse {
+				// The mapping is already removed. If a PAM file was edited,
+				// refuse to alter it and report that separately.
+				if err := pam.Restore(scope); err != nil {
+					fmt.Fprintf(stderr, "Security key use is off for %s. PAM cleanup needs review: %v\n", scope, err)
+				}
+			}
+		}
+		return nil
 	}); err != nil {
 		return fail(err)
 	}

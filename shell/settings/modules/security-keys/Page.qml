@@ -9,6 +9,7 @@ Column {
     spacing: 16
     property var status: null
     property string error: ""
+    readonly property var settingsWindow: Window.window
     function refresh() {
         Daemon.request({op: "security_keys"}, (value, err) => {
             status = err ? null : value;
@@ -19,10 +20,17 @@ Column {
         if (!status?.user) return;
         const argv = ["/usr/bin/pkexec", "/usr/bin/whiterosed", "security-keys-root", op, status.user, target];
         if (recovery) argv.push(recovery);
+        openTerminal(argv);
+    }
+    function openTerminal(argv) {
         const terminal = Daemon.setting("apps.terminal", "") || Quickshell.env("TERMINAL") || "ptyxis";
         Quickshell.execDetached(Search.terminalCommand(terminal, argv.map(Search.shellQuote).join(" ")));
     }
     Component.onCompleted: refresh()
+    Connections {
+        target: page.settingsWindow
+        function onActiveChanged() { if (page.settingsWindow?.active) page.refresh(); }
+    }
 
     PageHeader {
         title: "Security Keys"
@@ -33,7 +41,13 @@ Column {
             title: "Setup"
             subtitle: page.error || (!page.status ? "Reading Security Keys status…" : page.status.tools
                 ? "Keep your spare key somewhere separate. PINs are entered in the terminal for setup."
+                : page.status.can_install ? "Install the FIDO2 authentication tools. This won't enable any sign-in options."
                 : "Install pam-u2f 1.4 or later and pamtester, along with the WhiteRose PAM files.")
+            Button {
+                visible: page.status?.can_install === true && !page.status?.tools
+                text: "Install tools…"
+                onClicked: page.openTerminal(["/usr/bin/pkexec", "/usr/bin/whiterosed", "security-keys-root", "install-tools"])
+            }
             Button { text: "Refresh"; onClicked: page.refresh() }
         }
     }
@@ -89,13 +103,17 @@ Column {
                 id: scopeRow
                 required property var modelData
                 readonly property bool integrated: page.status?.integrated?.[modelData.key] === true
+                readonly property bool canSetup: page.status?.can_setup?.[modelData.key] === true
                 readonly property bool on: page.status?.enabled?.[modelData.key] === true
                 title: modelData.label
-                subtitle: !integrated ? "Not integrated. See the administrator setup guide."
-                    : on ? "On · Password fallback available"
+                subtitle: !page.status ? "Checking availability…"
+                    : on && integrated ? "On · Password fallback available"
+                    : !integrated && !canSetup ? (on ? "Key use paused. " : "")
+                        + (page.status?.setup_error?.[modelData.key] ?? "Not available. See the setup guide.")
+                    : !integrated ? "Off · WhiteRose will set this up when you turn it on."
                     : page.status?.primary && page.status?.spare ? "Off" : "Enroll a primary and spare key first."
                 Button {
-                    enabled: scopeRow.on || (scopeRow.integrated && page.status?.tools && page.status?.primary && page.status?.spare)
+                    enabled: scopeRow.on || ((scopeRow.integrated || scopeRow.canSetup) && page.status?.tools && page.status?.primary && page.status?.spare)
                     text: scopeRow.on ? "Turn off" : "Turn on…"
                     label: (scopeRow.on ? "Turn off " : "Turn on ") + scopeRow.title
                     onClicked: page.manage(scopeRow.on ? "disable" : "enable", scopeRow.modelData.key)

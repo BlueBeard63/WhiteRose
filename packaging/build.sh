@@ -39,6 +39,7 @@ qs_bin=$(find "$work/qs/build" -maxdepth 2 -type f -name quickshell -perm -u+x |
 (cd apps && CARGO_TARGET_DIR="$work/apps-target" cargo build --release --locked)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterosed" ./cmd/whiterosed)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterose-launch" ./cmd/whiterose-launch)
+(cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/security-key-pam" ./cmd/whiterose-security-key-pam)
 
 # ---- the file layout ---------------------------------------------------------
 # Two packages. whiterose-core-<version>: everything that runs, in
@@ -67,6 +68,7 @@ install -Dm755 packaging/files/whiterose-select "$meta/usr/lib/whiterose/select"
 # Picks the version each login and health-checks a new one (going back if
 # it doesn't come up): outside the versions, as it chooses between them.
 install -Dm755 "$work/whiterose-launch" "$meta/usr/lib/whiterose/launch"
+install -Dm755 "$work/security-key-pam" "$meta/usr/lib/whiterose/security-key-pam"
 install -Dm755 packaging/files/whiterose-session "$meta/usr/bin/whiterose-session"
 # /usr/bin commands: run the version this session uses.
 for b in whiterose-wm whiterosed whiterose-notepad whiterose-files whiterose-calculator whiterose-clocks whiterose-tasks whiterose-imager; do
