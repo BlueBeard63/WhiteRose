@@ -15,7 +15,7 @@ import (
 	"whiterose/daemon/internal/store"
 )
 
-func TestSwapStallsOutsideAppSliceWarnWithoutBlamingOrClosingSmallApps(t *testing.T) {
+func TestSwapStallsOutsideAppSliceStayInDiagnostics(t *testing.T) {
 	m := fakeMemory(t, 8000, "", map[string][]int{"app-whiterose-calculator-1-0.scope": {80, 101}})
 	now := time.Unix(1000, 0)
 	m.now = func() time.Time { return now }
@@ -37,8 +37,8 @@ func TestSwapStallsOutsideAppSliceWarnWithoutBlamingOrClosingSmallApps(t *testin
 	write("vmstat", "pswpin 16384\npswpout 0\n")
 	now = now.Add(10 * time.Second)
 	m.check()
-	if m.level != memwatch.Tight || m.current == nil || m.current["app"].(memwatch.Suspect).Reason != "swap" {
-		t.Fatalf("no generic swap warning: %+v", m.current)
+	if m.level != memwatch.Tight || !m.swapStatus.Stalling || m.current != nil {
+		t.Fatalf("expected quiet swap pressure, got %v, %+v", m.swapStatus, m.current)
 	}
 	if m.relief != "io_busy" {
 		t.Fatal("must not reclaim while disk is backed up")

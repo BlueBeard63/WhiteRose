@@ -1,9 +1,5 @@
-// Island view: memory is running out and one app looks like the cause
-// (whiterosed's memory watcher, cmd/whiterosed/memory.go). Close asks it to
-// close without forcing it; Not now leaves it alone for 10 minutes.
-// Or, at critical, the watcher already closed it: what and why, with OK and
-// Report (its crash record, in the report flow).
-// Protected apps (Settings, and the terminal) are never named here.
+// One system-wide warning per critical memory episode, or a notice that
+// opted-in automatic recovery already closed an app.
 import QtQuick
 import Quickshell
 import qs
@@ -21,16 +17,16 @@ Item {
     readonly property string name: entry?.name || Mem.appName(appId)
     // Closed by the watcher (memory_closed), or a warning (memory_warning).
     readonly property bool closed: w?.event === "memory_closed"
-    readonly property var text: closed ? Mem.closedText(w, name) : Mem.warningText(w, name)
+    readonly property var text: closed ? Mem.closedText(w, name) : Mem.warningText()
     property string error: ""
 
     function act(op) {
         error = "";
-        Daemon.request({ op: op, name: w?.app?.unit ?? "" }, (v, err) => {
+        const notice = w;
+        Daemon.request({ op: op }, (v, err) => {
             if (!root) return;
             if (err) { root.error = err; return; }
-            ShellState.memoryWarning = null;
-            ShellState.close();
+            if (ShellState.memoryWarning === notice) ShellState.noteMemory(null);
         });
     }
 
@@ -77,10 +73,12 @@ Item {
                 visible: !root.closed
                 spacing: 8
                 Button {
-                    visible: (root.w?.app?.unit ?? "") !== ""
-                    text: "Close " + root.name
+                    text: "View Task Manager"
                     kind: "primary"
-                    onClicked: root.act("memory_close")
+                    onClicked: {
+                        Compositor.launch("whiterose-tasks", ["whiterose-tasks"]);
+                        root.act("memory_snooze");
+                    }
                 }
                 Button {
                     text: "Not now"

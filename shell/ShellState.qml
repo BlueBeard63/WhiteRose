@@ -285,12 +285,18 @@ Singleton {
     // Memory running out (island/memory.qml): { level, app, available, total }.
     // Shown over nothing but the idle island or itself; else it waits.
     property var memoryWarning: null
+    function noteMemory(e) {
+        if (e?.event === "memory_warning_cleared" && memoryWarning?.event !== "memory_warning") return;
+        memoryWarning = e?.event === "memory_warning_cleared" ? null : (e ?? null);
+        if (memoryWarning) root.offerMemory();
+        else if (islandView === "memory") root.close();
+    }
     function offerMemory() {
         if (memoryWarning && (islandView === "idle" || islandView === "memory") && !locked) show("memory");
     }
     Connections {
         target: Daemon
-        function onMemoryWarning(e) { root.memoryWarning = e; root.offerMemory() }
+        function onMemoryWarning(e) { root.noteMemory(e) }
         // Connected (or reconnected after a restart): the warning showing, if any.
         function onConnectedChanged() { root.askMemory() }
     }
@@ -298,7 +304,7 @@ Singleton {
         if (Daemon.connected) Daemon.request({ op: "report_snapshots" }, v => { if (v) root.noteCrashes(v) });
     }
     function askMemory() {
-        if (Daemon.connected) Daemon.request({ op: "memory_warning" }, v => { if (v) { root.memoryWarning = v; root.offerMemory(); } });
+        if (Daemon.connected) Daemon.request({ op: "memory_warning" }, (v, err) => { if (!err) root.noteMemory(v); });
     }
 
     Connections {

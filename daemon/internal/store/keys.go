@@ -288,6 +288,7 @@ var Known = map[string]Key{
 	// Explicit opt-in to closing an app under critical memory pressure.
 	// By default, warn without deliberately terminating user applications.
 	"memory.autoClose": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"memory.alerts":    {Default: json.RawMessage(`"critical"`), Check: into(oneOf("critical", "off"))},
 	// Bounded file-cache reclaim during active swapping, never swapoff.
 	"memory.swapRelief": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Offer pre-releases (alpha, beta) as updates and list them under Releases.
@@ -536,6 +537,7 @@ type WindowRule struct {
 	Position   json.RawMessage   `json:"position,omitempty"`
 	Maximized  *bool             `json:"maximized,omitempty"`
 	Fullscreen *bool             `json:"fullscreen,omitempty"`
+	Startup    string            `json:"startup,omitempty"`
 	Opacity    []float64         `json:"opacity,omitempty"`
 	OnTop      *bool             `json:"onTop,omitempty"`
 	Zone       *int              `json:"zone,omitempty"`
@@ -563,6 +565,9 @@ func checkWindowRule(r WindowRule) error {
 	}
 	if len(r.Activity) > 64 {
 		return errors.New("not an activity id")
+	}
+	if r.Startup != "" && r.Startup != "normal" && r.Startup != "app" {
+		return errors.New(`startup is "normal" or "app"`)
 	}
 	for _, p := range []string{r.App, r.Title} {
 		if len(p) > 500 {

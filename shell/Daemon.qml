@@ -32,7 +32,7 @@ Singleton {
     signal reportRequested(string from)
     // A crash record got its snapshot (the "Report this" prompt).
     signal reportSnapshotsEvent(var list)
-    // Memory is running out (the memory watcher names the app at fault).
+    // A system-level memory warning, closure notice, or warning clearance.
     signal memoryWarning(var e)
     signal lockRequested()
     signal unlockRequested()
@@ -100,6 +100,7 @@ Singleton {
         case "report_show": root.reportRequested(msg.from ?? ""); break;
         case "report_snapshots": root.reportSnapshotsEvent(msg.snapshots ?? []); break;
         case "memory_warning": root.memoryWarning(msg); break;
+        case "memory_warning_cleared": root.memoryWarning(msg); break;
         case "memory_closed": root.memoryWarning(msg); break;
         }
     }

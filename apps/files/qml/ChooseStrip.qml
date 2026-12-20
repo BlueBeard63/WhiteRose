@@ -83,7 +83,7 @@ Strip {
     buttons: [
         Button { text: "Cancel"; kind: "ghost"; onClicked: root.close() },
         Button {
-            text: root.replacing !== "" ? "Replace" : root.c?.mode === "save" ? "Save" : root.c?.mode === "folder" ? "Choose folder" : "Open"
+            text: root.replacing !== "" ? "Replace" : root.c?.accept_label || (root.c?.mode === "save" ? "Save" : root.c?.mode === "folder" ? "Choose folder" : "Open")
             kind: root.replacing !== "" ? "danger" : "primary"
             enabled: root.picked.length > 0
             onClicked: root.done()

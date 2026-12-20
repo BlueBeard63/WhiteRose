@@ -17,7 +17,7 @@ use smithay::{desktop::Window, output::Output, utils::Point};
 use crate::{
     layout::{snap, Layout, Rect},
     outputs,
-    rules::{Actions, Rules},
+    rules::{Actions, Rules, Startup},
     state::WhiteRose,
 };
 
@@ -72,8 +72,18 @@ impl WhiteRose {
         // so a fullscreen window that's showing isn't put out for it.
         let elsewhere = ws != active && self.workspaces.move_to(w, ws);
 
-        let maximized = a.maximized == Some(true);
-        let fullscreen = a.fullscreen == Some(true);
+        let honors_startup = match a.startup {
+            Some(Startup::Normal) => false,
+            Some(Startup::AsAsked) => true,
+            None => {
+                a.maximized != Some(true)
+                    && a.fullscreen != Some(true)
+                    && self.output_of(w).is_none_or(|o| self.floats_on(w, ws, &o))
+            }
+        };
+        let requested = Self::finish_startup_requests(w, honors_startup);
+        let maximized = a.maximized.unwrap_or(requested.maximized);
+        let fullscreen = a.fullscreen.unwrap_or(requested.fullscreen.is_some());
         // A snap zone (floating workspaces only, as snapping is): of the
         // grid on its monitor and workspace, as the Snapping page numbers
         // them. A zone the grid doesn't have is ignored.
@@ -108,7 +118,7 @@ impl WhiteRose {
             self.maximize(w);
         }
         if fullscreen {
-            self.fullscreen_to(w, monitor);
+            self.fullscreen_to(w, monitor.or_else(|| requested.fullscreen.flatten()));
         } else if !elsewhere {
             // Opening on a fullscreen window's output: it must be seen.
             if let Some(fs) = self.output_of(w).and_then(|o| self.fullscreen_on(&o).cloned()).filter(|f| f != w) {
@@ -132,10 +142,6 @@ impl WhiteRose {
             Some(id) if id != self.activities.current => self.set_window_activity(w, Some(id)),
             _ => {}
         }
-
-        // Its first configure went out when it was created (focusing it);
-        // this one carries what the rules changed, before it draws.
-        w.configure();
     }
 
     /// Only the rules' look, for a window that places itself (a

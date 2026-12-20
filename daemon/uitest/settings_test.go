@@ -459,6 +459,31 @@ func TestSettingsAddARuleFromAnOpenWindow(t *testing.T) {
 	s.WaitSetting("windows.rules", []any{})
 }
 
+// An opening mode is a single action, even when replacing a legacy
+// maximized/fullscreen rule with a startup override.
+func TestSettingsWindowRuleStartupChoice(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{
+		"windows.rules": []any{map[string]any{"app": "^code$"}},
+	}})
+	settings := s.Settings("rules")
+	settings.Click(uitest.Named("Edit rule 1").Role("push button"))
+	combo := uitest.Named("Opens").Role("combo box")
+	settings.ScrollTo(combo.Described("Follow layout"))
+	for _, pick := range []struct {
+		label  string
+		action map[string]any
+	}{
+		{"Open normally", map[string]any{"app": "^code$", "startup": "normal"}},
+		{"As it asks", map[string]any{"app": "^code$", "startup": "app"}},
+		{"Maximised", map[string]any{"app": "^code$", "maximized": true}},
+		{"Follow layout", map[string]any{"app": "^code$"}},
+	} {
+		settings.Activate(combo)
+		settings.Activate(uitest.Named(pick.label).Role("menu item"))
+		s.WaitSetting("windows.rules", []any{pick.action})
+	}
+}
+
 // A gesture rule is saved as true/false or removed without disturbing the
 // rule's other actions. It applies to already open windows in the compositor.
 func TestSettingsGestureRule(t *testing.T) {

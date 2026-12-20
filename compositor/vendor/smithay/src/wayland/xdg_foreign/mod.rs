@@ -38,7 +38,7 @@ use rand::distr::{Alphanumeric, SampleString};
 use wayland_protocols::xdg::foreign::zv2::server::{
     zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2, zxdg_importer_v2::ZxdgImporterV2,
 };
-use wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle, GlobalDispatch};
+use wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle, GlobalDispatch, Resource};
 
 mod handlers;
 
@@ -126,6 +126,13 @@ impl XdgForeignState {
     /// Returns the xdg_importer global.
     pub fn importer_global(&self) -> GlobalId {
         self.importer.clone()
+    }
+
+    /// Resolves a live exported parent for a compositor-integrated desktop
+    /// portal, which receives the same handle as an xdg-foreign importer.
+    pub fn exported_surface(&self, handle: &str) -> Option<WlSurface> {
+        let exported = self.exported.get(&XdgForeignHandle(handle.to_owned()))?;
+        exported.exported_surface.is_alive().then(|| exported.exported_surface.clone())
     }
 }
 

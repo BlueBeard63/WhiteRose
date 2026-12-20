@@ -116,15 +116,19 @@ impl WhiteRose {
     pub fn window_committed(&mut self, w: &Window) {
         if w.user_data().get::<Committed>().is_none() {
             w.user_data().insert_if_missing(|| Committed);
-            if self.claim_scratchpad(w) {
+            if self.claim_scratchpad(w) || self.prepare_dialog(w) {
+                Self::finish_startup_requests(w, false);
                 self.apply_look(w);
             } else {
                 self.apply_rules(w);
             }
             self.retile();
+            w.configure();
         } else {
             self.place_by_rule(w);
         }
+        Self::note_first_buffer(w);
+        self.place_dialog(w);
     }
 
     /// Whether a window can be tiled: not a dialog (it has a parent), not
@@ -134,7 +138,11 @@ impl WhiteRose {
         if w.toplevel().is_none() && !crate::win::is_x11(w) {
             return false;
         }
-        if w.user_data().get::<Committed>().is_none() || w.is_child() || self.tiling.floating.contains(w) {
+        if w.user_data().get::<Committed>().is_none()
+            || w.is_child()
+            || Self::is_dialog(w)
+            || self.tiling.floating.contains(w)
+        {
             return false;
         }
         !Self::fixed_size(w)
@@ -367,8 +375,10 @@ impl WhiteRose {
         let band = |w: &Window| {
             // X11 menus and tooltips: over everything.
             if crate::xwayland::unmanaged(w) {
-                4
+                5
             } else if self.scratchpads.is_pad(w) {
+                4
+            } else if Self::is_dialog(w) {
                 3
             } else if self.is_tiled(w) && !Self::maximized_or_fullscreen(w) {
                 0

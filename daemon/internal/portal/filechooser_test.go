@@ -48,6 +48,12 @@ func TestArgsFromPortalOptions(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"--choose", "--json", "--folder"}) {
 		t.Errorf("save files: %q", got)
 	}
+	got = withParent(Args("", map[string]dbus.Variant{"accept_label": dbus.MakeVariant("  Select\n folder  ")}, false, true),
+		"x11:12ab")
+	want = []string{"--choose", "--json", "--accept-label", "Select folder", "--folder", "--parent", "x11:12ab"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("label and parent: got %q, want %q", got, want)
+	}
 }
 
 func TestURIs(t *testing.T) {
@@ -82,5 +88,18 @@ func TestRequestsAnswer(t *testing.T) {
 	code, res, _ = fc.SaveFiles("/r/4", "app", "", "", map[string]dbus.Variant{"files": dbus.MakeVariant([][]byte{[]byte("a.txt\x00"), []byte("b.txt\x00")})})
 	if code != Success || !reflect.DeepEqual(res["uris"].Value(), []string{"file:///out/a.txt", "file:///out/b.txt"}) {
 		t.Errorf("save files: %d %v", code, res)
+	}
+}
+
+func TestOpenSaveAndSaveFilesPassTheParentToFiles(t *testing.T) {
+	fc := &FileChooser{Log: t.Logf}
+	fc.Files = fake(t, `for arg do [ "$arg" = "wayland:exported" ] && { echo '["/out"]'; exit 0; }; done; exit 2`)
+	for _, run := range []func(dbus.ObjectPath, string, string, string, map[string]dbus.Variant) (uint32, map[string]dbus.Variant, *dbus.Error){
+		fc.OpenFile, fc.SaveFile, fc.SaveFiles,
+	} {
+		code, _, _ := run("/request/one", "app", "wayland:exported", "Choose", nil)
+		if code != Success {
+			t.Errorf("parent argument lost: %d", code)
+		}
 	}
 }
