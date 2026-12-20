@@ -1,0 +1,2 @@
+#%PAM-1.0
+auth sufficient pam_u2f.so conf=/usr/share/whiterose/pam-u2f.conf authfile=/etc/whiterose-security-keys/current/polkit cue authpending_file= max_devices=2

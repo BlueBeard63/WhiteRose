@@ -239,6 +239,7 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 	}
 	prints := &fingerprints{broadcast: srv.Broadcast}
 	srv.Ops = map[string]func(server.Request) (any, error){
+		"security_keys": securityKeyStatus,
 		"battery": func(server.Request) (any, error) {
 			conn, err := dbus.ConnectSystemBus()
 			if err != nil {
