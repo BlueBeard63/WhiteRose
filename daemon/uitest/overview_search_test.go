@@ -8,6 +8,25 @@ import (
 	"whiterose/daemon/internal/uitest"
 )
 
+func TestOverviewTucksTheIdleIslandOnAnEmptyWorkspace(t *testing.T) {
+	for _, style := range []string{"gnome", "niri"} {
+		t.Run(style, func(t *testing.T) {
+			s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
+				"overview.style": style, "memory.alerts": "off",
+			}})
+			bar := s.Bar()
+			apps := uitest.Named("Apps").Role("push button")
+			bar.Hover(apps)
+			s.Press("super+w")
+			s.Layer("whiterose-overview")
+			bar.Gone(apps)
+			bar.WaitFor(uitest.Named("Quick settings"))
+			s.Press("Escape")
+			bar.WaitFor(apps)
+		})
+	}
+}
+
 func TestSuperInOverviewFocusesItsSearchNotTheIsland(t *testing.T) {
 	for _, style := range []string{"gnome", "niri"} {
 		t.Run(style, func(t *testing.T) {

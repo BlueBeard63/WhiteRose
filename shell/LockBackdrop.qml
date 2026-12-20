@@ -1,33 +1,35 @@
-// Behind the lock screen: the wallpaper, blurred and dimmed, like looking
-// through frosted glass (no apps: the lock shows only its own surface).
-// Loaded by LockScreen.qml through a Loader, so a missing QtQuick.Effects
-// leaves the plain background rather than no lock screen.
+// Only the configured wallpaper is drawn behind the lock. Keep it visible
+// even if the optional blur module or a usable graphics backend is missing.
 import QtQuick
-import QtQuick.Effects
 
 Item {
     id: root
     anchors.fill: parent
+    property string wallpaper: Wallpaper.current
+    readonly property bool canBlur: GraphicsInfo.api === GraphicsInfo.OpenGL || GraphicsInfo.api === GraphicsInfo.Vulkan
 
     WallpaperView {
         id: wallpaper
         anchors.fill: parent
-        visible: false
-        wallpaper: Wallpaper.current
-        // Blurred anyway: decode it small.
-        sourceSize: Qt.size(Math.ceil(root.width / 2), Math.ceil(root.height / 2))
+        wallpaper: root.wallpaper
+        fallbackWhileLoading: true
+        // Capture a visible layer for the effect. With no effect, a smaller
+        // decode and smooth scaling keep the wallpaper soft on their own.
+        layer.enabled: effect.status === Loader.Ready
+        readonly property int downsample: layer.enabled ? 2 : 16
+        sourceSize: Qt.size(Math.max(1, Math.ceil(root.width / downsample)),
+                            Math.max(1, Math.ceil(root.height / downsample)))
     }
-    MultiEffect {
+    Loader {
+        id: effect
         anchors.fill: parent
-        source: wallpaper
-        autoPaddingEnabled: false
-        blurEnabled: true
-        blur: 1.0
-        blurMax: 64
+        active: root.canBlur
+        source: "LockWallpaperBlur.qml"
+        onLoaded: item.source = wallpaper
     }
     Rectangle {
         anchors.fill: parent
         color: Theme.bg
-        opacity: 0.55
+        opacity: 0.60
     }
 }
