@@ -14,9 +14,55 @@
 
 name: WhiteRose
 repo: BlueBeard63/WhiteRose
-version: 0.4.0-alpha.6
+version: 0.4.0-alpha.7
 
 releases:
+  - version: 0.4.0-alpha.7
+    date: 2026-12-20
+    title: Dynamic workspaces, better window startup, and Security Keys preview (alpha)
+    summary: >-
+      The seventh 0.4 alpha adds optional dynamic workspaces and a Security Keys
+      preview. New windows follow their tiled layout, dialogs stay above the apps
+      that opened them, and memory warnings interrupt you only when pressure
+      stays critical.
+    added:
+      - "Dynamic workspaces (Settings › Windows › Workspaces) remove empty workspaces separately in each activity. Occupied workspaces renumber without losing their tiles, layout or snap zones. Minimized windows and hidden tabs still count"
+      - "Security Keys preview (Settings › Security Keys): enroll a primary and spare FIDO2 key, then opt in separately to screen unlock, sign-in, sudo or graphical admin approvals. A key requires its PIN and a touch, and your password remains available"
+      - "Window rules now distinguish Follow layout, Open normally and As it asks from explicit Maximised and Full screen. These choices apply at startup; you can still maximize or go fullscreen afterwards"
+      - "Settings › Apps › Memory can turn memory pop-ups off and copy memory and swap measurements without app names or file paths"
+    changed:
+      - "Routine memory and swap activity stays in Settings and Task manager. The island shows one warning per sustained critical episode and opens Task manager rather than suggesting an app to close. Automatic closure is a separate option and remains off by default"
+      - "Tileable windows follow the workspace layout at startup instead of taking over the screen when they ask to maximize or go fullscreen before drawing. Floating windows still honor those requests by default"
+      - "In dynamic mode, the bar labels the trailing empty workspace when there is room among the nine slots. Shortcuts, move targets and window rules use the displayed numbers; a rule for a number that is not shown opens on the current workspace"
+      - "Agenda still has its module toggle and shortcut. Settings search now opens Calendar & weather instead of an extra Agenda page"
+    fixed:
+      - "Native dialogs and portal file choosers open floating and centered over their parent, including fullscreen parents. Closing a dialog returns focus to its parent"
+      - "The portal chooser uses the app's requested button label, such as Export, and is listed separately from normal Files windows"
+      - "If the current dynamic workspace disappears, the nearest occupied workspace takes focus. Workspace renumbering cancels stale strip previews and drops rather than targeting a different workspace"
+      - "Collapsed Settings modules no longer leave blank space behind. Expanded controls are inset, and Open full page no longer requires a menu"
+    notes: |
+      Fixed nine-workspace mode remains the default, including on upgrades.
+      Turning dynamic mode off restores the fixed numbering without rewriting your
+      saved layouts or snap zones.
+
+      **Security Keys is an opt-in preview.** Enroll two distinct physical keys
+      before enabling an authentication option. On Ubuntu 26.04, Settings can
+      set up reviewed GDM sign-in, sudo and polkit configurations; customized
+      setups and other distributions need administrator review. Installing this
+      release does not change your existing PAM stacks. SSH, disk unlock and the
+      login keyring are unchanged.
+
+      A physical YubiKey passed isolated enrollment and PAM verification with a
+      PIN and touch. Two-key recovery and live system sign-in have not been
+      tested end to end. Use a recoverable test machine or VM, keep an independent
+      administrator session open, and verify password fallback with both keys
+      unplugged. See the [Security Keys setup and recovery guide](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/SECURITY-KEYS.md).
+
+      Transparent compositor crash recovery ([#84](https://github.com/BlueBeard63/WhiteRose/issues/84))
+      and the animation overhaul ([#66](https://github.com/BlueBeard63/WhiteRose/issues/66))
+      are not part of this alpha.
+    contributors: [BlueBeard63]
+
   - version: 0.4.0-alpha.6
     date: 2026-12-17
     title: Safer memory protection and responsive file browsing (alpha)
