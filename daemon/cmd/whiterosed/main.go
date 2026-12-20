@@ -68,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdProject(args[1:], stdout, stderr)
 	case "fingerprint-root":
 		return cmdFingerprintRoot(args[1:], stdout, stderr)
+	case "security-keys-root":
+		return cmdSecurityKeysRoot(args[1:], stdout, stderr)
 	case "update-root":
 		return cmdUpdateRoot(args[1:], stdout, stderr)
 	case "image-root":
@@ -96,6 +98,7 @@ commands:
   calendar       list | add NAME URL|FILE [#COLOUR] | remove N | events FROM TO
   apps-root      ID...: install apps from the setup (as root, through pkexec)
   fingerprint-root on|off: fingerprint for sign-in, sudo and admin prompts (as root, through pkexec)
+  security-keys-root: enroll, verify, revoke or opt in to FIDO2 authentication (as root)
   update-root    DIR KEEP: install a downloaded WhiteRose update (as root, through pkexec)
   image-root     write|ventoy-install: write an image to a USB drive (as root, through pkexec)
   project        FILE version | prerelease | repo | notes [VERSION] | changelog | check:

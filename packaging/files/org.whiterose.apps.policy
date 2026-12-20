@@ -27,6 +27,18 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/whiterosed</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">fingerprint-root</annotate>
   </action>
+  <action id="org.whiterose.security-keys.manage">
+    <description>Manage Security Keys</description>
+    <message>Changing security keys requires administrator authorization</message>
+    <icon_name>dialog-password</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/whiterosed</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">security-keys-root</annotate>
+  </action>
   <action id="org.whiterose.image.write">
     <description>Write an image to a USB drive</description>
     <message>Writing to a USB drive needs your password</message>

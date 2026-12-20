@@ -39,6 +39,7 @@ qs_bin=$(find "$work/qs/build" -maxdepth 2 -type f -name quickshell -perm -u+x |
 (cd apps && CARGO_TARGET_DIR="$work/apps-target" cargo build --release --locked)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterosed" ./cmd/whiterosed)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterose-launch" ./cmd/whiterose-launch)
+(cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/security-key-pam" ./cmd/whiterose-security-key-pam)
 
 # ---- the file layout ---------------------------------------------------------
 # Two packages. whiterose-core-<version>: everything that runs, in
@@ -67,6 +68,7 @@ install -Dm755 packaging/files/whiterose-select "$meta/usr/lib/whiterose/select"
 # Picks the version each login and health-checks a new one (going back if
 # it doesn't come up): outside the versions, as it chooses between them.
 install -Dm755 "$work/whiterose-launch" "$meta/usr/lib/whiterose/launch"
+install -Dm755 "$work/security-key-pam" "$meta/usr/lib/whiterose/security-key-pam"
 install -Dm755 packaging/files/whiterose-session "$meta/usr/bin/whiterose-session"
 # /usr/bin commands: run the version this session uses.
 for b in whiterose-wm whiterosed whiterose-notepad whiterose-files whiterose-calculator whiterose-clocks whiterose-tasks whiterose-imager; do
@@ -89,6 +91,11 @@ cp -r packaging/icons/hicolor "$meta/usr/share/icons/"
 install -Dm644 packaging/files/whiterose-mimeapps.list "$meta/etc/xdg/whiterose-mimeapps.list"
 install -Dm644 shell/pam/whiterose-lock "$meta/etc/pam.d/whiterose-lock"
 install -Dm644 shell/pam/whiterose-fingerprint "$meta/etc/pam.d/whiterose-fingerprint"
+# Inert until individually enabled. Existing system PAM services are untouched.
+for profile in shell/pam/whiterose-security-key-*; do
+    install -Dm644 "$profile" "$meta/etc/pam.d/${profile##*/}"
+done
+install -Dm644 packaging/files/pam-u2f.conf "$meta/usr/share/whiterose/pam-u2f.conf"
 install -Dm644 packaging/files/whiterose.desktop "$meta/usr/share/wayland-sessions/whiterose.desktop"
 install -Dm644 packaging/files/whiterose-portals.conf "$meta/usr/share/xdg-desktop-portal/whiterose-portals.conf"
 # The file chooser portal: Files as every app's Open / Save (whiterosed portal,
@@ -96,6 +103,7 @@ install -Dm644 packaging/files/whiterose-portals.conf "$meta/usr/share/xdg-deskt
 install -Dm644 packaging/files/whiterose.portal "$meta/usr/share/xdg-desktop-portal/portals/whiterose.portal"
 install -Dm644 packaging/files/org.freedesktop.impl.portal.desktop.whiterose.service "$meta/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.whiterose.service"
 install -Dm644 ARCHITECTURE.md "$meta/usr/share/doc/whiterose/ARCHITECTURE.md"
+install -Dm644 SECURITY-KEYS.md "$meta/usr/share/doc/whiterose/SECURITY-KEYS.md"
 install -Dm644 packaging/files/whiterose-autostart.sh "$meta/etc/profile.d/whiterose-autostart.sh"
 # Leftover wr-* folders in /tmp (often RAM) are cleared after a day unused.
 install -Dm644 packaging/files/whiterose-tmpfiles.conf "$meta/usr/lib/tmpfiles.d/whiterose.conf"

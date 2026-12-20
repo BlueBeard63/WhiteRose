@@ -23,6 +23,7 @@ Scope {
     // PAM is waiting for a finger (pam_fprintd: it talks, it doesn't ask).
     readonly property bool fingerprint: flow !== null && !flow.isResponseRequired
         && /finger|swipe/i.test(flow.supplementaryMessage ?? "")
+    readonly property bool keyPin: flow?.isResponseRequired && /\bPIN\b/i.test(flow.inputPrompt ?? "")
 
     PanelWindow {
         visible: root.flow !== null && !ShellState.locked
@@ -59,6 +60,7 @@ Scope {
                 target: root.flow
                 function onAuthenticationFailed() { shake.restart(); field.text = ""; card.busy = false }
                 function onIsResponseRequiredChanged() { if (root.flow?.isResponseRequired) { card.busy = false; field.forceActiveFocus() } }
+                function onInputPromptChanged() { field.text = "" }
             }
             property bool busy: false
 
@@ -117,7 +119,8 @@ Scope {
                         id: field
                         anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                         verticalAlignment: TextInput.AlignVCenter
-                        echoMode: root.flow?.responseVisible ? TextInput.Normal : TextInput.Password
+                        echoMode: !root.keyPin && root.flow?.responseVisible ? TextInput.Normal : TextInput.Password
+                        Accessible.name: root.keyPin ? "Security key PIN" : (root.flow?.inputPrompt ?? "Password")
                         passwordCharacter: "•"
                         color: Theme.text
                         selectionColor: Theme.rose

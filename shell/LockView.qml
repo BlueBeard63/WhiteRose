@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
+import qs.settings as Settings
 import "QuickSettings.js" as QS
 
 Item {
@@ -65,6 +66,7 @@ Item {
                 anchors { fill: parent; leftMargin: 20; rightMargin: 48 }
                 verticalAlignment: TextInput.AlignVCenter
                 echoMode: TextInput.Password
+                Accessible.name: "Password"
                 passwordCharacter: "•"
                 color: Theme.text
                 font { family: Theme.font; pointSize: Theme.pt(15); letterSpacing: 2 }
@@ -96,6 +98,63 @@ Item {
                 NumberAnimation { to: -6; duration: 60 }
                 NumberAnimation { to: 0; duration: 50 }
             }
+        }
+        Settings.Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: Auth.securityKeyAvailable
+            enabled: !Auth.busy
+            text: Auth.keyRequested ? "Use password instead" : "Use a security key"
+            onClicked: {
+                if (Auth.keyRequested) {
+                    Auth.stopSecurityKey("");
+                    field.forceActiveFocus();
+                } else Auth.startSecurityKey();
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: Auth.keyNeedsPin
+            width: pill.width
+            height: 40
+            radius: 20
+            color: Theme.surface1
+            border { width: 1; color: pin.activeFocus ? Theme.pearl : Theme.surface2 }
+            TextInput {
+                id: pin
+                anchors { fill: parent; leftMargin: 16; rightMargin: 44 }
+                Accessible.name: "Security key PIN"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                verticalAlignment: TextInput.AlignVCenter
+                color: Theme.text
+                font { family: Theme.font; pointSize: Theme.pt(14) }
+                function submit() { Auth.submitKeyPin(text); text = ""; }
+                onAccepted: submit()
+                Keys.onEscapePressed: { Auth.stopSecurityKey(""); field.forceActiveFocus(); }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: pin.text === ""
+                    text: "Security key PIN"
+                    color: Theme.faint
+                    font: pin.font
+                }
+            }
+            IconButton {
+                anchors { right: parent.right; rightMargin: 5; verticalCenter: parent.verticalCenter }
+                width: 30; height: 30; icon: "chevR"
+                label: "Submit security key PIN"
+                onClicked: pin.submit()
+            }
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 300
+            visible: Auth.keyMessage !== ""
+            text: Auth.keyMessage
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            color: Theme.muted
+            font { family: Theme.font; pointSize: Theme.pt(12) }
         }
         // A wrong password, else what the fingerprint reader says.
         Row {
@@ -130,6 +189,11 @@ Item {
     Connections {
         target: Auth
         function onErrorChanged() { if (Auth.error !== "") shake.restart() }
+        function onKeyNeedsPinChanged() {
+            pin.text = "";
+            if (Auth.keyNeedsPin) pin.forceActiveFocus();
+            else field.forceActiveFocus();
+        }
     }
 
     // Any click puts the cursor back in the field (and wakes the reader).

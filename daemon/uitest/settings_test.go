@@ -461,6 +461,22 @@ func TestSettingsAddARuleFromAnOpenWindow(t *testing.T) {
 
 // An opening mode is a single action, even when replacing a legacy
 // maximized/fullscreen rule with a startup override.
+func TestSecurityKeysPreviewStartsWithAllSurfacesOff(t *testing.T) {
+	if _, err := os.Stat("/etc/whiterose-security-keys/current"); !os.IsNotExist(err) {
+		t.Skip("requires a host without existing Security Keys enrollment")
+	}
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("security-keys")
+	settings.WaitFor(uitest.Named("Security Keys"))
+	for _, scope := range []string{"Sign in after boot", "Screen unlock", "sudo", "Graphical admin approvals"} {
+		q := uitest.Named("Turn on " + scope).Role("push button")
+		settings.ScrollTo(q)
+		if settings.WaitFor(q).Enabled() {
+			t.Errorf("%s could be enabled without enrolling keys", scope)
+		}
+	}
+}
+
 func TestSettingsWindowRuleStartupChoice(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{Settings: map[string]any{
 		"windows.rules": []any{map[string]any{"app": "^code$"}},
