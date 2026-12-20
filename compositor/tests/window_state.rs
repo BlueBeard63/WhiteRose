@@ -3,9 +3,206 @@
 
 mod common;
 
+use common::tiles::{all, open_with, rect, set, told_tiled, AREA};
 use common::*;
+use serde_json::json;
 use smithay::{reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ServerState, utils::Point};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use wayland_client::{globals::registry_queue_init, Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_exporter_v2};
 use whiterose_wm::keybind::Action;
+use whiterose_wm::win::WinExt;
+
+#[test]
+fn tile_wins_over_restored_fullscreen_and_maximized_until_the_first_buffer() {
+    let mut h = Headless::new(true);
+    set(&mut h.state, "windows.layout", json!("dwindle"));
+    h.drive(|conn, ask| {
+        let mut c = Client::connect(&conn);
+        c.open_bar();
+        let (win, toplevel) = open_with(&mut c, |t| {
+            t.set_app_id("code".into());
+            t.set_maximized();
+            t.set_fullscreen(None);
+        });
+        let first = c.app.toplevel_configures[0].clone();
+        assert_eq!((first.0, first.1), (AREA.2, AREA.3));
+        assert!(!first.2.contains(&MAXIMIZED) && !first.2.contains(&FULLSCREEN));
+        // Some apps restore their state after the first configure, but
+        // before they've presented a window the user can interact with.
+        let seen = c.app.toplevel_configures.len();
+        toplevel.set_fullscreen(None);
+        assert!(!c.next_toplevel_configure(seen).2.contains(&FULLSCREEN));
+        c.attach_buffer(&win, AREA.2, AREA.3);
+        let seen = c.app.toplevel_configures.len();
+        toplevel.set_fullscreen(None);
+        assert!(c.next_toplevel_configure(seen).2.contains(&FULLSCREEN));
+        toplevel.unset_fullscreen();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            let w = &all(s)[0];
+            assert!(told_tiled(w));
+            assert_eq!(rect(s, w), Some(AREA));
+        });
+    });
+}
+
+#[test]
+fn startup_rules_can_force_normal_or_honor_the_app() {
+    for (layout, startup, fullscreen) in
+        [("floating", None, true), ("floating", Some("normal"), false), ("dwindle", Some("app"), true)]
+    {
+        let mut h = Headless::new(true);
+        set(&mut h.state, "windows.layout", json!(layout));
+        h.state.rules_setting("windows.rules", &json!([{"app":"code","startup":startup}]));
+        h.run(
+            |conn| {
+                let mut c = Client::connect(&conn);
+                open_with(&mut c, |t| {
+                    t.set_app_id("code".into());
+                    t.set_fullscreen(None);
+                });
+                c.app.toplevel_configures[0].2.clone()
+            },
+            |s, states| {
+                assert_eq!(states.contains(&FULLSCREEN), fullscreen, "{layout}: {startup:?}");
+                assert_eq!(s.fullscreen.contains(&all(s)[0]), fullscreen);
+            },
+        );
+    }
+}
+
+#[test]
+fn native_dialog_keeps_parent_fullscreen_on_the_other_monitor_and_returns_focus() {
+    let mut h = Headless::new(true);
+    let second = h.add_output("TEST-2", (W, 0));
+    set(&mut h.state, "windows.layout", json!("dwindle"));
+    h.drive(move |conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (parent, main) = c.open_window();
+        c.attach_buffer(&parent, W, H);
+        ask.run(move |s| s.fullscreen_to(&all(s)[0], Some(second)));
+        c.queue.roundtrip(&mut c.app).unwrap();
+        let (child, dialog) = open_with(&mut c, |t| t.set_parent(Some(&main)));
+        c.attach_buffer(&child, 500, 400);
+        ask.run(|s| {
+            let windows = all(s);
+            let (p, d) = (&windows[0], &windows[1]);
+            assert!(p.has(ServerState::Fullscreen));
+            assert!(!s.is_tiled(d));
+            assert_eq!(s.place_of(d).unwrap().loc, (W + (W - 500) / 2, (H - 400) / 2).into());
+            let at = (W as f64 * 1.5, H as f64 / 2.0).into();
+            assert_eq!(s.surface_under(at).map(|(surface, _)| surface), d.surface());
+            assert_eq!(s.keyboard_focus(), d.surface());
+        });
+        dialog.destroy();
+        child.destroy();
+        c.queue.roundtrip(&mut c.app).unwrap();
+        ask.run(|s| {
+            let p = &all(s)[0];
+            assert_eq!(s.keyboard_focus(), p.surface());
+            assert!(p.has(ServerState::Fullscreen));
+        });
+    });
+}
+
+#[test]
+fn an_unparented_picker_floats_without_floating_ordinary_files() {
+    let mut h = Headless::new(true);
+    set(&mut h.state, "windows.layout", json!("dwindle"));
+    h.run(
+        |conn| {
+            let mut c = Client::connect(&conn);
+            c.open_bar();
+            open_with(&mut c, |t| t.set_app_id("whiterose-files".into()));
+            let (picker, _) = open_with(&mut c, |t| t.set_app_id("whiterose-files-picker".into()));
+            c.attach_buffer(&picker, 1040, 680);
+        },
+        |s, ()| {
+            let ws = all(s);
+            assert!(s.is_tiled(&ws[0]));
+            assert!(!s.is_tiled(&ws[1]));
+            assert_eq!(s.place_of(&ws[1]).unwrap().loc, ((W - 1040) / 2, (H + BAR as i32 - 680) / 2).into());
+        },
+    );
+}
+
+wayland_client::delegate_noop!(App: ignore zxdg_exporter_v2::ZxdgExporterV2);
+
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, Arc<Mutex<String>>> for App {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        value: &Arc<Mutex<String>>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            *value.lock().unwrap() = handle;
+        }
+    }
+}
+
+#[test]
+fn portal_picker_uses_the_exported_parent_instead_of_the_pointer_output() {
+    let mut h = Headless::new(true);
+    let socket = h.state.ipc.as_ref().unwrap().path.clone();
+    let second = h.add_output("TEST-2", (W, 0));
+    second.change_current_state(None, None, Some(smithay::output::Scale::Fractional(1.25)), None);
+    let logical = (W * 4 / 5, H * 4 / 5);
+    let size = (1040.min(logical.0 - 32), 680.min(logical.1 - 32));
+    set(&mut h.state, "windows.layout", json!("dwindle"));
+    h.drive(move |conn, ask| {
+        let mut c = Client::connect(&conn);
+        let (parent, _) = c.open_window();
+        c.attach_buffer(&parent, W, H);
+        ask.run(move |s| s.fullscreen_to(&all(s)[0], Some(second)));
+        c.queue.roundtrip(&mut c.app).unwrap();
+
+        let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
+        let qh = queue.handle();
+        let exporter: zxdg_exporter_v2::ZxdgExporterV2 = globals.bind(&qh, 1..=1, ()).unwrap();
+        let handle = Arc::new(Mutex::new(String::new()));
+        let _exported = exporter.export_toplevel(&parent, &qh, handle.clone());
+        queue.roundtrip(&mut c.app).unwrap();
+        let handle = handle.lock().unwrap().clone();
+        assert!(!handle.is_empty());
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        writeln!(stream, "{}", json!({"cmd": "file_picker", "parent": format!("wayland:{handle}")})).unwrap();
+        let mut ready = BufReader::new(&stream);
+        let mut line = String::new();
+        loop {
+            assert_ne!(ready.read_line(&mut line).unwrap(), 0);
+            if line.trim() == r#"{"event":"file_picker_ready"}"# {
+                break;
+            }
+            line.clear();
+        }
+        let (picker, _) = open_with(&mut c, |t| t.set_app_id("whiterose-files-picker".into()));
+        c.attach_buffer(&picker, size.0, size.1);
+        ask.run(move |s| {
+            let windows = all(s);
+            assert!(windows[0].has(ServerState::Fullscreen));
+            assert_eq!(
+                rect(s, &windows[1]),
+                Some((W + (logical.0 - size.0) / 2, (logical.1 - size.1) / 2, size.0, size.1)),
+                "picker stays inside the usable area of the scaled monitor"
+            );
+            assert_eq!(
+                s.surface_under((W as f64 + logical.0 as f64 / 2.0, logical.1 as f64 / 2.0).into())
+                    .map(|(surface, _)| surface),
+                windows[1].surface()
+            );
+        });
+    });
+}
 
 #[test]
 fn maximize_fills_the_area_below_the_bar_and_restores() {

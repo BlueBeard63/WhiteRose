@@ -83,6 +83,10 @@ impl X {
     /// Opens a 400x300 window with WM_CLASS ("x", `class`), `title`, this
     /// process's pid, and transient for `parent` if given.
     fn open(&self, class: &str, title: &str, parent: Option<XWindow>) -> XWindow {
+        self.open_with_state(class, title, parent, &[])
+    }
+
+    fn open_with_state(&self, class: &str, title: &str, parent: Option<XWindow>, states: &[u32]) -> XWindow {
         let c = &self.conn;
         let win = c.generate_id().unwrap();
         let aux = CreateWindowAux::new().background_pixel(0x00ff_8040);
@@ -107,6 +111,9 @@ impl X {
         .unwrap();
         if let Some(p) = parent {
             c.change_property32(PropMode::REPLACE, win, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[p]).unwrap();
+        }
+        if !states.is_empty() {
+            c.change_property32(PropMode::REPLACE, win, self.atom("_NET_WM_STATE"), AtomEnum::ATOM, states).unwrap();
         }
         c.map_window(win).unwrap();
         c.flush().unwrap();
@@ -139,6 +146,37 @@ impl X {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[test]
+fn x11_startup_fullscreen_and_maximize_do_not_cover_the_tile() {
+    with_x11(|h| {
+        set(&mut h.state, "windows.layout", json!("dwindle"));
+        h.drive(|conn, ask| {
+            let mut c = Client::connect(&conn);
+            c.open_bar();
+            let x = X::connect(&ask);
+            let fullscreen = x.atom("_NET_WM_STATE_FULLSCREEN");
+            let maximized = x.atom("_NET_WM_STATE_MAXIMIZED_VERT");
+            let win = x.open_with_state(
+                "Code",
+                "code",
+                None,
+                &[fullscreen, maximized, x.atom("_NET_WM_STATE_MAXIMIZED_HORZ")],
+            );
+            opened(&ask, "Code");
+            x.until_rect(win, AREA);
+            let state = x.atom("_NET_WM_STATE");
+            let prop = x.conn.get_property(false, win, state, AtomEnum::ATOM, 0, 16).unwrap().reply().unwrap();
+            assert!(prop.value32().is_none_or(|mut v| !v.any(|a| a == fullscreen || a == maximized)));
+            let ev = x11rb::protocol::xproto::ClientMessageEvent::new(32, win, state, [1, fullscreen, 0, 1, 0]);
+            x.conn
+                .send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev)
+                .unwrap();
+            x.conn.flush().unwrap();
+            x.until_rect(win, (0, 0, W, H));
+        });
+    });
 }
 
 /// Asks the compositor until `done` (5 s at most).

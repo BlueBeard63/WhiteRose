@@ -46,6 +46,12 @@ pub enum Position {
     At(Len, Len),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    Normal,
+    AsAsked,
+}
+
 /// What the rules say to do with one window. `None` is "not set": the
 /// window does what it would without rules.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,6 +66,7 @@ pub struct Actions {
     pub position: Option<Position>,
     pub maximized: Option<bool>,
     pub fullscreen: Option<bool>,
+    pub startup: Option<Startup>,
     /// (focused, unfocused), each 0.1–1.
     pub opacity: Option<(f32, f32)>,
     pub on_top: Option<bool>,
@@ -95,6 +102,11 @@ impl Actions {
             },
             maximized: bool_of("maximized"),
             fullscreen: bool_of("fullscreen"),
+            startup: match o.get("startup").and_then(Value::as_str) {
+                Some("normal") => Some(Startup::Normal),
+                Some("app") => Some(Startup::AsAsked),
+                _ => None,
+            },
             opacity: pair("opacity").and_then(|a| opacity(&a[0]).zip(opacity(&a[1]))),
             on_top: bool_of("onTop"),
             zone: small("zone"),
@@ -115,8 +127,15 @@ impl Actions {
         over(&mut self.float, &later.float);
         over(&mut self.size, &later.size);
         over(&mut self.position, &later.position);
-        over(&mut self.maximized, &later.maximized);
-        over(&mut self.fullscreen, &later.fullscreen);
+        if later.startup.is_some() {
+            self.startup = later.startup;
+            self.maximized = None;
+            self.fullscreen = None;
+        } else if later.maximized.is_some() || later.fullscreen.is_some() {
+            self.startup = None;
+            over(&mut self.maximized, &later.maximized);
+            over(&mut self.fullscreen, &later.fullscreen);
+        }
         over(&mut self.opacity, &later.opacity);
         over(&mut self.on_top, &later.on_top);
         over(&mut self.zone, &later.zone);
@@ -304,6 +323,7 @@ mod tests {
                 position: Some(Position::Centre),
                 maximized: Some(false),
                 fullscreen: Some(true),
+                startup: None,
                 opacity: Some((1.0, 0.85)),
                 on_top: Some(true),
                 zone: Some(2),
@@ -311,6 +331,22 @@ mod tests {
                 gestures_to_app: Some(true),
             }
         );
+    }
+
+    #[test]
+    fn later_startup_rules_override_earlier_fill_rules_and_vice_versa() {
+        let r = rules(json!([
+            {"app":"code","fullscreen":true,"float":true},
+            {"app":"code","startup":"normal"},
+            {"app":"code","title":"Movie","fullscreen":true}
+        ]));
+        let a = r.resolve("code", "Editor");
+        assert_eq!(a.startup, Some(Startup::Normal));
+        assert_eq!(a.fullscreen, None);
+        assert_eq!(a.float, Some(true));
+        let a = r.resolve("code", "Movie");
+        assert_eq!(a.startup, None);
+        assert_eq!(a.fullscreen, Some(true));
     }
 
     #[test]

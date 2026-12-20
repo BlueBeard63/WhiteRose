@@ -100,7 +100,7 @@ function position(r) {
     return r?.position === "centre" || r?.position === "center" ? "centre" : isPair(r?.position) ? "at" : "";
 }
 function opens(r) {
-    return r?.fullscreen ? "fullscreen" : r?.maximized ? "maximized" : "";
+    return r?.startup || (r?.fullscreen ? "fullscreen" : r?.maximized ? "maximized" : "");
 }
 
 // 0.85 → "85%".
@@ -126,7 +126,7 @@ function summary(r, n, monitorName, activityName) {
     if (p === "at") does.push("At " + r.position[0] + ", " + r.position[1]);
     if (r.zone) does.push("Zone " + r.zone);
     const o = opens(r);
-    if (o) does.push(o === "fullscreen" ? "Full screen" : "Maximised");
+    if (o) does.push(({ fullscreen: "Full screen", maximized: "Maximised", normal: "Opens normally", app: "As it asks" })[o]);
     if (isPair(r.opacity)) does.push("Opacity " + percent(r.opacity[0]) + " / " + percent(r.opacity[1]));
     if (r.onTop) does.push("On top");
     if (r.gesturesToApp === true) does.push("Gestures to app");
