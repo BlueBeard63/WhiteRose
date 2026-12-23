@@ -126,6 +126,10 @@ Why it's built this way: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Build from source
 
+Local builds/tests share a two-worker background budget across terminals and
+worktrees. CI and release builds keep their existing policy. See
+[development performance](docs/development-performance.md) for budget configuration.
+
 You'll need Rust, Go, Qt 6 (with its QML modules) and QuickShell.
 
 ```sh

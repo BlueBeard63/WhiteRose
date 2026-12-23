@@ -1,4 +1,19 @@
 # WhiteRose. Run `make check` before every commit; CI runs the same targets.
+.DEFAULT_GOAL := check
+
+# Local developer work shares one budget across terminals and worktrees.
+# Release/packaging targets and CI use the existing recipes unchanged.
+# DEV_MODE=off is an explicit escape hatch; DEV_MODE=on also opts CI in.
+DEV_JOBS ?= 2
+DEV_MODE ?= $(if $(CI),off,on)
+DEV_TARGETS := check go-check rust-check shell-check script-check fmt vet race fuzz cover rust-fmt clippy rust-test build ui-test shots
+DEV_REQUESTS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),check)
+ifeq ($(DEV_MODE):$(WHITEROSE_DEV_WRAPPED):$(strip $(filter-out $(DEV_TARGETS),$(DEV_REQUESTS))),on::)
+.PHONY: dev-budget $(DEV_REQUESTS)
+$(DEV_REQUESTS): dev-budget
+dev-budget:
+	@"$(CURDIR)/scripts/dev-job" --jobs "$(DEV_JOBS)" -- $(MAKE) --no-print-directory -j1 WHITEROSE_DEV_WRAPPED=1 $(DEV_REQUESTS)
+else
 
 GO       ?= go
 CARGO    ?= cargo
@@ -52,8 +67,12 @@ rust-test:
 	cd apps && $(CARGO) test --locked
 
 # ---- Shell (QuickShell QML) -----------------------------------------------
-shell-check:         ## pure JS logic: calculator, search ranking, recent files
+shell-check: script-check ## pure JS logic: calculator, search ranking, recent files
 	node shell/tests/run.mjs
+
+.PHONY: script-check
+script-check:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 # ---- Build / run -----------------------------------------------------------
 build:
@@ -212,3 +231,4 @@ package-rpm:
 clean:
 	rm -rf build $(DAEMON)/coverage.out $(DAEMON)/coverage.html
 	cd $(WM) && $(CARGO) clean
+endif
