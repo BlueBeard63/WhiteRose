@@ -23,6 +23,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,16 +120,24 @@ func (s *Server) Broadcast(v any) {
 	}
 }
 
-// SetTopic pushes a subsystem snapshot and replays it on each new connection.
+// SetTopic pushes a changed subsystem snapshot and replays it on each new connection.
 // Registration and replay share the same lock, so reconnects can't miss a change.
+// Repeated commands/events belong in Broadcast, not this state cache.
 func (s *Server) SetTopic(name string, value any) {
-	b := line(map[string]any{"event": name, "state": value})
+	b, err := json.Marshal(map[string]any{"event": name, "state": value})
+	if err != nil {
+		return // Keep the last valid snapshot; don't cache a serialization error.
+	}
+	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.topics == nil {
 		s.topics = map[string]json.RawMessage{}
 	}
-	s.topics[name] = append(json.RawMessage(nil), b...)
+	if bytes.Equal(b, s.topics[name]) {
+		return
+	}
+	s.topics[name] = b
 	for c := range s.clients {
 		c.send(b)
 	}
@@ -148,11 +157,16 @@ func (s *Server) SetState(v any) {
 	m["event"] = "state"
 	b, _ = json.Marshal(m)
 	s.mu.Lock()
-	same := string(b) == string(s.state)
+	defer s.mu.Unlock()
+	if bytes.Equal(b, s.state) {
+		return
+	}
 	s.state = b
-	s.mu.Unlock()
-	if !same {
-		s.Broadcast(json.RawMessage(b))
+	// Cache and publication must have one order, including concurrent producers.
+	// Queueing is non-blocking; this doesn't perform socket writes under the lock.
+	b = append(append([]byte(nil), b...), '\n')
+	for c := range s.clients {
+		c.send(b)
 	}
 }
 
