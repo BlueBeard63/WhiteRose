@@ -15,7 +15,7 @@ function load(file, names, deps = {}) {
 }
 const Calc = load("Calc.js", ["evaluate", "calculate"]);
 const CalcInput = load("../apps/calculator/qml/Input.js", ["operandRange", "transform", "keys"]);
-const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle"]);
+const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle", "idleInterval"]);
 const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
 const DragData = load("DragData.js", ["fileUri", "forFiles", "forEntry"]);
 const QS = load("QuickSettings.js", ["uptime", "duration", "batteryLine", "nightLightUntil", "nextProfile", "profileName", "initials", "displayName"]);
@@ -121,6 +121,27 @@ test("idle clocks prioritise alerts then earliest timer, stopwatch and alarm", (
     state.stopwatch.running = false;
     state.alarms[0].enabled = false; state.alarms[0].snooze = 300000;
     assert.equal(Clocks.idle(state,0).view, "alarms");
+});
+test("clock presentation sleeps without viewers or while showing static state", () => {
+    const state = { timers:[], alarms:[], alerts:[], stopwatch:{running:false} };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0);
+    state.stopwatch.running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0, "a hidden readout must not poll");
+    assert.equal(Clocks.idleInterval(state, 0, 2), 1000, "multiple viewers share one cadence");
+    state.alerts = [{kind:"alarm"}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "alerts are daemon-driven static labels");
+    state.alerts = []; state.stopwatch.running = false;
+    state.timers = [{running:false, remaining:10000, duration:20000}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "paused values do not tick");
+    state.timers[0].running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 1), 1000);
+});
+test("visible alarm countdowns wake at their next displayed minute, not every second", () => {
+    const state = { timers:[], alarms:[{enabled:true,next:125000}], alerts:[] };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 5000);
+    assert.equal(Clocks.idleInterval(state, 5000, 1), 60000);
+    assert.equal(Clocks.idleInterval(state, 125000, 1), 0, "the daemon publishes expiry");
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0);
 });
 
 // ---- Task manager ------------------------------------------------------

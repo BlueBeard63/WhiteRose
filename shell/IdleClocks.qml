@@ -4,6 +4,17 @@ import QtQuick
 
 Item {
     id: root
+    property bool ready: false
+    property bool watching: false
+    readonly property bool displayActive: ready && visible && (root.Window.window?.visible ?? false)
+    function observe() {
+        if (displayActive === watching) return;
+        watching = displayActive;
+        if (watching) Clocks.watch(); else Clocks.unwatch();
+    }
+    onDisplayActiveChanged: observe()
+    Component.onCompleted: { ready = true; observe() }
+    Component.onDestruction: { ready = false; observe() }
     property var entry: Clocks.readout
     width: 146; height: 18
     Accessible.role: Accessible.Button

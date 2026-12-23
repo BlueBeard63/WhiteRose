@@ -54,3 +54,14 @@ function idle(state, now) {
     }
     return null;
 }
+
+// Presentation cadence, not alarm/timer execution (the daemon owns deadlines).
+// No viewers or a static label needs no timer. Alarm countdowns change by minute.
+function idleInterval(state, now, viewers) {
+    if (!(viewers > 0) || !state || (state.alerts || []).length) return 0;
+    if ((state.timers || []).some(function(t) { return t.running; })) return 1000;
+    if (state.stopwatch && state.stopwatch.running) return 1000;
+    if ((state.timers || []).some(function(t) { return !t.running && t.remaining > 0 && t.remaining < t.duration; })) return 0;
+    var next = (state.alarms || []).map(alarmNext).filter(function(t) { return t > now; }).sort(function(a,b) { return a-b; })[0];
+    return next ? Math.max(16, (next - now) % 60000 || 60000) : 0;
+}
