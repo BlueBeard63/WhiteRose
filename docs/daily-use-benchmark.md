@@ -141,6 +141,14 @@ confirmed elevated duration; new plans record both pressure thresholds.
 
 Every worker has a finite scope lifetime, including if the controller fails.
 Cleanup targets only UUID-named scopes/process groups created by this run.
+An outer supervisor runs outside the foreground application's memory cap. It
+requires an identity-checked health-thread heartbeat within five seconds,
+detects controller death/scope escape, and enforces the activity deadline.
+Normal controller cleanup has at most 30 seconds; the supervisor then has a
+separate ten-second budget to stop and verify owned units, escalating when
+needed. Missing monitoring or unverifiable cleanup invalidates qualification.
+This protects against loss of the inner monitor; it is not a second independent
+temperature sampler or a guarantee against host/kernel failure.
 No overclocking, voltage changes, real-time priority, cooling changes, global
 swap/cache manipulation or unrestricted stress workload is used.
 
@@ -315,6 +323,7 @@ are retained and marked incomplete. The output directory contains:
 - `memory.jsonl`: bounded owned-cgroup and per-application memory breakdowns;
 - `office.jsonl`: bounded generated-document lifecycle stages and action IDs,
   without document contents, exception messages or profile paths;
+- `watchdog.json`: independent supervision and owned-unit cleanup outcome;
 - `results.zip`: an allowlisted bundle of those results and the plan.
 
 **Send back `results.zip` when finished.** It deliberately excludes browser

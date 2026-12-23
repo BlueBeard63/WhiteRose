@@ -50,6 +50,7 @@ class Health:
         self.memory_samples = 0
         self.memory_error = None
         self.memory_lock = threading.Lock()
+        self.heartbeat = None
 
     def read(self):
         with self.lock:
@@ -168,6 +169,8 @@ class Health:
             raise RuntimeError("Health journal reached its 64 MiB cap")
         self.journal.write(json.dumps(sample, separators=(",", ":")) + "\n")
         self.record_memory(sample, force=force_memory)
+        if self.heartbeat is not None:
+            self.heartbeat.publish(self.deadline)
 
     def record_memory(self, sample, force=False):
         with self.memory_lock:

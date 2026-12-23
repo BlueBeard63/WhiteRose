@@ -25,7 +25,7 @@ from .health import Health, MEMORY_FULL_LIMIT_PERCENT, MEMORY_FULL_SUSTAIN_SECON
 from .memory import INTERVAL_SECONDS, JOURNAL_MAX_BYTES
 from .statistics import describe, quality, summarize
 from .tools import browser_tools, browser_provenance, prepare
-from . import retention
+from . import retention, watchdog
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bench-day"
@@ -110,6 +110,10 @@ def plan(args, spec):
                       "metric": "Browser frame counters and media events, not KMS presentation or input-to-photon"},
             "foreground_memory_high_mib": 3072, "foreground_memory_max_mib": 4096,
             "background_memory_max_mib": 2048,
+            "watchdog": {"placement": "launcher outside the private application scope",
+                         "heartbeat_limit_seconds": watchdog.HEARTBEAT_SECONDS,
+                         "controller_cleanup_limit_seconds": watchdog.CLEANUP_SECONDS,
+                         "owned_unit_cleanup_limit_seconds": watchdog.UNIT_CLEANUP_SECONDS},
             "memory_diagnostics": {"file": "memory.jsonl", "interval_seconds": INTERVAL_SECONDS,
                                    "journal_max_bytes": JOURNAL_MAX_BYTES,
                                    "scope": "Only benchmark-owned cgroups and processes; no command lines or titles",
@@ -408,7 +412,7 @@ def bundle(root):
     # Explicit allowlist: never package profiles, browser databases or arbitrary files.
     with zipfile.ZipFile(root / "results.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name in ("plan.json", "results.json", "summary.json", "phases.csv", "progress.log",
-                     "health.jsonl", "memory.jsonl", "office.jsonl"):
+                     "health.jsonl", "memory.jsonl", "office.jsonl", "watchdog.json"):
             path = root / name
             if path.is_file():
                 archive.write(path, arcname=name)
@@ -531,6 +535,7 @@ def inside(root):
                               "or physical input-to-photon latency. Wayland sync is an event-loop response proxy."}
     browser = office = pages = None
     health = Health(root, lambda reason: os.kill(os.getpid(), signal.SIGTERM), settings["max_seconds"])
+    health.heartbeat = watchdog.Heartbeat(root)
     log_file = (root / "progress.log").open("a", buffering=1)
     def log(message):
         line = f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} {message}"
@@ -622,6 +627,12 @@ def inside(root):
         log("Stopped: " + report["stop_reason"])
     finally:
         cleanup_errors = []
+        try:
+            health.heartbeat.publish(min(time.monotonic() + watchdog.CLEANUP_SECONDS,
+                                         health.deadline + watchdog.CLEANUP_SECONDS), "cleanup")
+        except OSError:
+            cleanup_errors.append("cleanup_heartbeat_failed")
+            report["complete"] = False
         health.stop()
         report["health_stop"] = health.reason
         report["activity_time_limit_seconds"] = settings["max_seconds"]
@@ -764,15 +775,19 @@ def main(argv=None):
             (root / "STOP").touch()
         previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
-            return subprocess.call(scope_command(unit, settings["max_seconds"],
-                                   [sys.executable, "-B", str(SCRIPT), "_inside", str(root)]))
+            code, observed = watchdog.supervise(
+                root, unit, scope_command(unit, settings["max_seconds"],
+                                          [sys.executable, "-B", str(SCRIPT), "_inside", str(root)]),
+                settings["max_seconds"],
+            )
+            finalize_watchdog(root, observed)
+            if observed["status"] != "complete":
+                print("bench-day: independent supervisor: " + (observed["reason"] or observed["status"]),
+                      file=sys.stderr)
+            return code if observed["status"] == "complete" else 2
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            stop_owned_scopes(root)
-            # Only this run's randomly named foreground unit is stopped.
-            subprocess.run(["systemctl", "--user", "stop", unit], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print("bench-day: " + str(exc), file=sys.stderr)
         return 2
@@ -782,3 +797,41 @@ def math_minutes(seconds):
     if seconds >= 3600:
         return f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
     return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
+
+
+def finalize_watchdog(root, observed):
+    path = root / "results.json"
+    try:
+        report = json.loads(path.read_text())
+        if not isinstance(report, dict):
+            raise ValueError("Controller result must be an object")
+    except FileNotFoundError:
+        report = {"schema": 1, "complete": False}
+    except ValueError:
+        path.rename(root / "results.invalid.json")
+        report = {"schema": 1, "complete": False}
+    if observed["status"] == "complete" and report.get("complete") is not True:
+        observed["status"] = "workload_failed"
+        observed["reason"] = "Controller did not publish a completed result"
+        watchdog.atomic_json(root / "watchdog.json", observed)
+    report["watchdog"] = observed
+    if observed["status"] != "complete":
+        report["complete"] = False
+        report.setdefault("stop_reason", observed["reason"] or "Independent supervision or cleanup failed")
+        report["qualification"] = {"status": "incomplete", "capacity_recommendation": None}
+        summary_path = root / "summary.json"
+        try:
+            summary = json.loads(summary_path.read_text())
+            if not isinstance(summary, dict):
+                raise ValueError("Controller summary must be an object")
+        except FileNotFoundError:
+            summary = {}
+        except ValueError:
+            summary_path.rename(root / "summary.invalid.json")
+            summary = {}
+        summary["highest_tested_comfortable_budget"] = None
+        summary["watchdog_status"] = observed["status"]
+        atomic_json(summary_path, summary)
+        report["analysis"] = summary
+    atomic_json(path, report)
+    bundle(root)
