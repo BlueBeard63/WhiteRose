@@ -130,6 +130,9 @@ Local builds/tests share a two-worker background budget across terminals and
 worktrees. CI and release builds keep their existing policy. See
 [development performance](docs/development-performance.md) for overrides,
 opt-in per-monitor frame timing and the local Firefox playback benchmark.
+For a conservative unattended Firefox/LibreOffice/video activity mix with
+batch statistics and a shareable results bundle, see the
+[daily-use capacity test](docs/daily-use-benchmark.md).
 
 You'll need Rust, Go, Qt 6 (with its QML modules) and QuickShell.
 

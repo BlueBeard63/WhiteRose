@@ -1,0 +1,100 @@
+"""One persistent Office session: cold baseline, warm-up, repetitions, recovery."""
+import json
+from .tools import digest
+
+
+def configure(settings, args):
+    count = getattr(args, "iterations", None)
+    count = 50 if count is None else count
+    if not 1 <= count <= 100:
+        raise ValueError("retention iterations must be 1..100; this is not a crash-point search")
+    if settings["mode"] == "overnight" or getattr(args, "keep_awake", False):
+        raise ValueError("Office retention is a short run without a browser wake lock; omit --overnight/--keep-awake")
+    if getattr(args, "clip", None) or getattr(args, "firefox", None) or getattr(args, "geckodriver", None):
+        raise ValueError("Office retention starts no browser or video; omit browser/clip options")
+    smoke = settings["smoke"]
+    count, warm = (3, 1) if smoke else (count, 3)
+    cold, settle, recovery = (2, 2, 2) if smoke else (5, 5, 15)
+    estimated = 30 + (count + warm) * 3 + cold + settle + recovery
+    maximum = min(settings["max_seconds"], 600)
+    if estimated + 30 > maximum:
+        raise ValueError("retention plan exceeds the time allowance; reduce iterations or use --max-minutes 10")
+    return {**settings, "mode": "retention", "workload": "office-retention", "budgets": [],
+            "iterations": count, "warmup_iterations": warm, "cold_seconds": cold, "settle_seconds": settle,
+            "recovery_seconds": recovery, "action_gap_seconds": .5, "phase_count": 4,
+            "max_seconds": maximum, "estimated_seconds": estimated, "keep_awake": False,
+            "video": None, "clip_label": None, "network": "No browser or remote data; private local UNO pipe only.",
+            "activities": ["One private visible Writer instance; fixed generated document, edit, save, verified close",
+                           "Cold baseline, fixed warm-up, bounded repetitions, idle recovery; no app recycling"],
+            "interpretation": "Descriptive retained-memory growth after warm-up, not a leak verdict or job-capacity score."}
+
+
+def _office(row, field):
+    if not row or not row.get("foreground"):
+        return None
+    processes = row["foreground"].get("processes", {})
+    if (processes.get("truncated") or processes.get("unreadable") or processes.get("skipped")
+            or processes.get("identity_changed") or processes.get("errors")):
+        return None
+    return processes.get("roles", {}).get("office", {}).get(field)
+
+
+def summarize(checkpoints, rows):
+    values = {name: _office(row, "pss_bytes") for name, row in checkpoints.items()}
+    samples = [value for row in rows if (value := _office(row, "pss_bytes")) is not None]
+    warm, final = values.get("warm"), values.get("recovered")
+    return {"office_pss_bytes": values, "sampled_office_peak_pss_bytes": max(samples) if samples else None,
+            "retained_growth_from_warm_bytes": final - warm if final is not None and warm is not None else None,
+            "recovered_open_fds": _office(checkpoints.get("recovered"), "open_fds"),
+            "recovered_threads": _office(checkpoints.get("recovered"), "threads"),
+            "note": "PSS is sampled, missing/partial data is unavailable, not zero. A plateau is not proof of no leak. "
+                    "Recovery is measured with the same Office instance still alive, not after restarting it."}
+
+
+def run(root, settings, report, health, office, pause, log):
+    checkpoints = {}
+    result = {"actions": [], "warmup_actions": [], "checkpoints": checkpoints, "app_recycling": False,
+              "fixture_sha256": digest(root / "fixture.odt", "sha256"), "complete": False}
+    report["retention"] = result
+    report["qualification"] = {"status": "diagnostic_only", "capacity_recommendation": None}
+
+    def checkpoint(name):
+        health.context = {"activity": "retention_" + name, "budget": 0}
+        checkpoints[name] = health.checkpoint_memory()
+
+    def observe():
+        path = root / "memory.jsonl"
+        if path.exists():
+            with path.open() as stream:
+                result["summary"] = summarize(checkpoints, (json.loads(line) for line in stream))
+        else:
+            result["summary"] = summarize(checkpoints, [])
+
+    try:
+        log("Retention: cold idle baseline; no background job")
+        health.context = {"activity": "retention_cold_idle", "budget": 0}
+        pause(settings["cold_seconds"], health)
+        checkpoint("cold")
+        health.context = {"activity": "retention_warmup", "budget": 0}
+        for _ in range(settings["warmup_iterations"]):
+            result["warmup_actions"].append(office.action())
+            pause(settings["action_gap_seconds"], health)
+        health.context = {"activity": "retention_warm_idle", "budget": 0}
+        pause(settings["settle_seconds"], health)
+        checkpoint("warm")
+        for index in range(settings["iterations"]):
+            health.context = {"activity": "retention_repeat", "action": index + 1, "budget": 0}
+            result["actions"].append(office.action())
+            pause(settings["action_gap_seconds"], health)
+            if (index + 1) % 10 == 0:
+                log(f"Retention: {index + 1}/{settings['iterations']} generated documents closed")
+        checkpoint("repeated")
+        log(f"Retention: {settings['recovery_seconds']} seconds idle recovery; Office stays alive")
+        health.context = {"activity": "retention_recovery", "budget": 0}
+        pause(settings["recovery_seconds"], health)
+        checkpoint("recovered")
+        if digest(root / "fixture.odt", "sha256") != result["fixture_sha256"]:
+            raise RuntimeError("The retention input fixture changed; repetitions are not comparable")
+        result["complete"] = report["complete"] = True
+    finally:
+        observe()

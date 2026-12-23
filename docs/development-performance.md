@@ -199,6 +199,11 @@ worker flags; review those before sharing it. Reports are never uploaded.
 
 ## Validation
 
+For a longer unattended mix of Firefox, generated LibreOffice documents, local
+video and capped development work, see the
+[daily-use capacity benchmark](daily-use-benchmark.md). It saves a results bundle
+for later analysis and never attempts an unrestricted crash-point test.
+
 `make script-check` runs the runner/benchmark tests without launching Firefox or
 a real stress workload: lock sharing, serialization, cancellation, overrides,
 CLI/environment policy, local range serving, playback validation, histogram
