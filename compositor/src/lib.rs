@@ -14,6 +14,7 @@ mod dialogs;
 pub mod display_config;
 pub mod drm;
 pub mod foreign_toplevel;
+pub mod frame_stats;
 pub mod gestures;
 pub mod grabs;
 mod handlers;

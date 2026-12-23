@@ -128,7 +128,8 @@ Why it's built this way: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Local builds/tests share a two-worker background budget across terminals and
 worktrees. CI and release builds keep their existing policy. See
-[development performance](docs/development-performance.md) for budget configuration.
+[development performance](docs/development-performance.md) for overrides,
+opt-in per-monitor frame timing and the local Firefox playback benchmark.
 
 You'll need Rust, Go, Qt 6 (with its QML modules) and QuickShell.
 
