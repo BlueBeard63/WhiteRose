@@ -47,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdCheckConfig(args[1:], stdout, stderr)
 	case "serve":
 		return cmdServe(args[1:], stdout, stderr)
+	case "ipc-stats":
+		return cmdIPCStats(args[1:], stdout, stderr)
 	case "portal":
 		return cmdPortal(args[1:], stdout, stderr)
 	case "settings":
@@ -92,7 +94,8 @@ commands:
   monitors       list connected monitors and their stable IDs
   check-config   validate a displays.toml file
   serve          run the daemon (settings database, system state, calendars, weather)
-                 --help: opt-in private startup CPU/heap/runtime-trace diagnostics
+                 --help: opt-in private startup profiles and payload-free IPC counters
+  ipc-stats      DIRECTORY: read private IPC counters without observing settings
   portal         the desktop portal's file chooser (Files as every app's Open / Save)
   settings       list | get KEY | set KEY JSON | reset KEY
   brightness     set <percent>: change the screen backlight (through logind)

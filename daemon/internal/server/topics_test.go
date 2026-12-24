@@ -28,7 +28,7 @@ func TestSubsystemSnapshotsReplayAndStayOrdered(t *testing.T) {
 }
 
 func TestIdenticalTopicStateDoesNotWakeClientsOrReplaceItsCachedBuffer(t *testing.T) {
-	c := &client{out: make(chan []byte, 8), done: make(chan struct{})}
+	c := &client{out: make(chan packet, 8), done: make(chan struct{})}
 	s := &Server{clients: map[*client]struct{}{c: {}}}
 	s.SetTopic("clocks", map[string]any{"revision": 1})
 	first := s.topics["clocks"]
@@ -47,7 +47,7 @@ func TestIdenticalTopicStateDoesNotWakeClientsOrReplaceItsCachedBuffer(t *testin
 }
 
 func TestRepeatedEventsAreNotDeduplicated(t *testing.T) {
-	c := &client{out: make(chan []byte, 8), done: make(chan struct{})}
+	c := &client{out: make(chan packet, 8), done: make(chan struct{})}
 	s := &Server{clients: map[*client]struct{}{c: {}}}
 	s.Broadcast(map[string]string{"event": "lock"})
 	s.Broadcast(map[string]string{"event": "lock"})
@@ -58,7 +58,7 @@ func TestRepeatedEventsAreNotDeduplicated(t *testing.T) {
 
 func TestConcurrentStatePublicationMatchesReplayOrder(t *testing.T) {
 	// Test queues directly: no wall-clock thresholds or sleeping for socket reads.
-	c := &client{out: make(chan []byte, 128), done: make(chan struct{})}
+	c := &client{out: make(chan packet, 128), done: make(chan struct{})}
 	s := &Server{clients: map[*client]struct{}{c: {}}}
 	var producers sync.WaitGroup
 	for i := range 64 {
@@ -71,7 +71,7 @@ func TestConcurrentStatePublicationMatchesReplayOrder(t *testing.T) {
 	producers.Wait()
 	var last []byte
 	for len(c.out) > 0 {
-		last = <-c.out
+		last = (<-c.out).line
 	}
 	var published, replayed map[string]any
 	if err := json.Unmarshal(last, &published); err != nil {

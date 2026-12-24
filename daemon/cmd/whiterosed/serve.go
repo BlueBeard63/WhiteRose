@@ -97,7 +97,7 @@ func localSources(st *store.Store, d calendar.Dirs) []calendar.Source {
 // system state (brightness, radios), calendar and weather refreshes, and
 // logind's lock requests. One per session.
 func cmdServe(args []string, stdout, stderr io.Writer) int {
-	profileConfig, err := serveProfileConfig(args, stderr)
+	config, err := parseServeConfig(args, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -109,15 +109,15 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 	if c, err := net.Dial("unix", sock); err == nil {
 		c.Close()
 		fmt.Fprintln(stderr, "whiterosed: already running at", sock)
-		if profileConfig.Kind != "" {
-			fmt.Fprintln(stderr, "whiterosed: no capture started; profiling requires a separate test daemon")
+		if config.Profile.Kind != "" || config.IPCStatsOutput != "" {
+			fmt.Fprintln(stderr, "whiterosed: no capture started; diagnostics require a separate test daemon")
 			return 1
 		}
 		return 0
 	}
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stopSignals()
-	capture, err := profiling.Start(ctx, profileConfig)
+	capture, err := profiling.Start(ctx, config.Profile)
 	if err != nil {
 		fmt.Fprintln(stderr, "whiterosed: profiling:", err)
 		return 1
@@ -134,6 +134,21 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 			result := capture.Wait()
 			fmt.Fprintf(stderr, "whiterosed: %s capture %s (%s)\n", result.Kind, result.State, result.Reason)
 		}()
+	}
+	var ipcStats *server.Stats
+	if config.IPCStatsOutput != "" {
+		ipcStats = server.NewStats()
+		output, err := server.ListenStats(config.IPCStatsOutput, ipcStats)
+		if err != nil {
+			fmt.Fprintln(stderr, "whiterosed: IPC diagnostics:", err)
+			return 1
+		}
+		defer func() {
+			if err := output.Close(); err != nil {
+				fmt.Fprintln(stderr, "whiterosed: IPC diagnostics:", err)
+			}
+		}()
+		fmt.Fprintln(stderr, "whiterosed: private IPC counters enabled; not a normal performance baseline")
 	}
 	_ = os.Remove(sock) // a stale socket from a crash
 
@@ -179,7 +194,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 	}
 
 	dirs := calendar.DefaultDirs()
-	srv := &server.Server{Store: st, Secrets: secrets, Dirs: dirs}
+	srv := &server.Server{Store: st, Secrets: secrets, Dirs: dirs, Stats: ipcStats}
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		fmt.Fprintln(stderr, "whiterosed:", err)

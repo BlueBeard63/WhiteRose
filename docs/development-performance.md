@@ -253,6 +253,79 @@ They are not added to benchmark result bundles. Keep them local unless reviewed
 and explicitly selected for sharing. Diagnostic runs are not normal performance
 baselines; repeat final measurements with profiling off.
 
+## Payload-free daemon IPC counters
+
+`whiterosed serve --ipc-stats-output NEW_DIR` enables fixed-size, cumulative
+counters for that **new test daemon**. The default is off: no observer socket,
+counter storage, periodic timer, or diagnostic clock reads. Use the separate
+HOME/XDG/session-bus/socket setup described above; changing only the daemon
+socket does not isolate personal settings or accounts. An already-running
+daemon refuses the diagnostic request without creating output or attaching.
+
+Within the prepared test session:
+
+```sh
+mkdir -m 700 build/ipc-captures
+build/whiterosed serve --ipc-stats-output "$PWD/build/ipc-captures/session-01"
+
+# From another terminal, read that daemon's counters, not its settings socket:
+build/whiterosed ipc-stats "$PWD/build/ipc-captures/session-01"
+```
+
+The directory follows the profiling permission rules: a new `0700` directory
+under an existing user-owned, non-shared-writable parent. Its observer socket
+(`ipc-stats.sock`) and JSON file (`ipc-stats.json`) are `0600`. The Linux-only
+observer sends one snapshot per connection, accepts no commands, and opens no
+TCP/HTTP listener. Its connections and bytes are excluded from measured traffic.
+It uses one bounded writer, not a goroutine per observer; idle or slow observers
+have a one-second write deadline.
+
+Request categories are only `settings`, `calendar`, `extension`, `unknown`,
+and `invalid_json`. Message categories are only `settings_snapshot`,
+`setting_change`, `system_state`, `clocks_snapshot`, `other_topic`, `event`,
+`reply`, and `protocol_error`. Unknown operation/topic/event names cannot create
+new labels. Counters contain no settings keys/values, arbitrary names, request
+IDs, titles, document contents, raw errors, client identifiers or payloads.
+Timing and byte totals can still reveal activity patterns; review before sharing.
+
+| Field | Meaning |
+| --- | --- |
+| `read_bytes` | Bytes returned by application-socket reads, including delimiters, blanks and incomplete/oversized input |
+| `requests[].messages/json_bytes/errors` | Nonblank scanned requests, bytes excluding LF/optional CR, and invalid/failed requests; oversized unscanned input is not a fabricated request |
+| `read_errors` | Scanner failures, including size limits and non-EOF read errors; not necessarily peer faults |
+| `publications/encoded_bytes` | Encoded lines produced once before fan-out, including LF; changed cached states count even without recipients |
+| `recipient_attempts/queued_messages/queued_bytes` | Per-recipient enqueue attempts and successful enqueues, including cached replay; replay is not a new publication |
+| `written_bytes/complete_writes` | Bytes accepted by socket writes, including partial writes, and full error-free line writes; not client consumption |
+| `write_calls/write_errors/short_writes` | Write attempts, failures (including short writes), and writes returning a different byte count |
+| `queue_full/rejected_closed` | Failed enqueue attempts due to a full queue versus an already-closed client |
+| `connections` | Accepted/closed/active application connections and clients closed for queue overflow |
+| `state_changes/topic_changes` | Changed, identical-suppressed and invalid-serialization snapshot attempts |
+
+Queued bytes are cumulative traffic, **not current queue memory**; subtracting
+written bytes includes discarded/unwritten lines and does not measure retained
+memory. Queue capacity and the five-second application write deadline are not
+raised. Replay uses the same nonblocking bounded queue as live events, and
+short writes close the stream instead of counting as successful complete lines.
+Repeated commands/events remain distinct; the application wire format is unchanged.
+
+The schema-1 snapshot is capped at 64 KiB. Integer totals saturate rather than
+wrap; `overflowed:true` invalidates normal delta analysis. Live snapshots use
+monotonic `elapsed_ns` and a UTC `started_at`; do not merge their clocks with
+other processes without explicit correlation. Individual operations can be
+in flight across a read, so not every cross-counter equality is instantaneous.
+Take deltas only within one daemon/window and normalize by elapsed differences,
+not differences of previously normalized rates.
+
+On normal exit or SIGINT/SIGTERM, the observer stops, freezes its counters, and
+atomically writes `window_closed:true`. This ends an observation window; it
+does not certify successful workload completion, drain clients, or require zero
+active connections. The reader can then use the final file. A crash or failed
+final write can leave the initial `window_closed:false` file, which the reader
+rejects if no live observer is available. There is no periodic disk rewrite,
+automatic upload, or automatic inclusion in benchmark bundles. Counter-enabled
+runs are diagnostics, not evidence of a speedup or a reason to change the state
+protocol; repeat ordinary performance measurements with diagnostics off.
+
 ## Validation
 
 For a longer unattended mix of Firefox, generated LibreOffice documents, local

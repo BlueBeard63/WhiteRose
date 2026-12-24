@@ -14,8 +14,9 @@ import (
 	"runtime/pprof"
 	"runtime/trace"
 	"sync"
-	"syscall"
 	"time"
+
+	"whiterose/daemon/internal/privateoutput"
 )
 
 const (
@@ -272,25 +273,7 @@ func start(parent context.Context, config Config, backend engine, timer timerFac
 }
 
 func privateOutput(path string) (*os.Root, error) {
-	path = filepath.Clean(path)
-	parent, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	defer parent.Close()
-	info, err := parent.Stat(".")
-	if err != nil {
-		return nil, err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Getuid()) || info.Mode().Perm()&0o022 != 0 {
-		return nil, errors.New("profile parent must belong to this user and not be group/world writable")
-	}
-	name := filepath.Base(path)
-	if err := parent.Mkdir(name, 0o700); err != nil {
-		return nil, err // Never reuse, truncate, chmod or remove an existing path.
-	}
-	return parent.OpenRoot(name)
+	return privateoutput.Create(path)
 }
 
 func writeReport(root *os.Root, value Report) error {
