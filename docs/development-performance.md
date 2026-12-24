@@ -326,6 +326,81 @@ automatic upload, or automatic inclusion in benchmark bundles. Counter-enabled
 runs are diagnostics, not evidence of a speedup or a reason to change the state
 protocol; repeat ordinary performance measurements with diagnostics off.
 
+## Shell/render tracing: support probes
+
+The first tracing step is available in `scripts/trace-shell`; **full WhiteRose
+shell tracing and cross-process correlation are not implemented yet**. Nothing
+is added to the normal shell launch. The tool never attaches to an instance,
+reads existing shell logs, runs user-selected QML, or passes `--debug`.
+
+```sh
+scripts/dev-job -- scripts/trace-shell probe
+
+mkdir -m 700 build/shell-traces
+scripts/dev-job -- scripts/trace-shell fixture \
+  --output "$PWD/build/shell-traces/qsg-01"
+```
+
+`probe` runs bounded `--version`/`--help` commands against the selected trusted
+QuickShell (`--qs PATH` overrides the default). It also looks for QML Profiler
+on PATH and in the directory reported by `qtpaths6`/`qtpaths`. Finding a tool
+does not prove its Qt build matches QuickShell or that its transport is safe.
+GammaRay availability is reported for PATH only; nothing is installed.
+
+The checked QuickShell 0.3.2 revision
+`4f508be500dea6e5732cc3d50382a0048b17e7b1` exposes `--debug PORT`, but its
+launch implementation calls Qt's TCP debug-server API without exposing a
+host/service allowlist. It is **not enabled by this tool**. Do not assume
+generic Qt debugger arguments pass through QuickShell, or that a loopback
+listener authenticates local users. QML Profiler/GammaRay capture remains
+deferred until transport and services are explicitly constrained.
+
+`fixture` runs only a generated two-second scene: initially static, then a
+small animation, then quit. It uses a fresh private HOME/XDG/runtime directory,
+no session/system bus, the offscreen platform and software renderer. No display,
+installed shell, account, daemon or compositor is connected. A five-second
+observer deadline requests termination; probing, startup, cleanup and I/O can
+add time. It does not force software rendering in ordinary sessions.
+
+The new capture directory follows the diagnostic-parent ownership rules and is
+`0700`; `qsg.log` and `capture.json` are `0600`. Captured output has a hard 1 MiB
+cap, with at most 1,024 read records and 256 KiB metadata. Auxiliary regular
+files in the disposable fixture directory have a sampled guard: 1 MiB per
+file, 2 MiB total, 64 files and 128 directory entries. Sampling may overshoot;
+it is not a filesystem quota. No global `RLIMIT_FSIZE` is applied because it
+also limits Qt's memory-backed JavaScript stack, not just diagnostic files.
+Auxiliary QuickShell/cache files are not collected and are removed with the
+owned temporary directory. Failure/cancellation keeps incomplete capture
+evidence; no automatic retry, upload or benchmark bundling occurs. Raw QSG logs
+are not the payload-free IPC schema: review paths and renderer details before
+sharing them.
+
+`complete:true` requires a clean fixture exit, all three fixture markers and
+actual `qt.scenegraph.time.*` lines—not just `QSG_INFO` initialization output.
+This establishes software-renderer diagnostic support, **not hardware timing,
+live-shell behavior or a speedup**. Millisecond-rounded `0ms` values are not
+zero-latency measurements. See Qt's [renderer diagnostics](https://doc.qt.io/qt-6/qtquick-visualcanvas-scenegraph-renderer.html#performance)
+and [debugging safety guidance](https://doc.qt.io/qt-6/qtquick-debugging.html#qml-debugging-infrastructure).
+
+### Clock and marker contract
+
+- `CLOCK_MONOTONIC` timestamps bracket the observer's pipe reads, with byte
+  offsets into `qsg.log`. They **do not bracket log emission or frame execution**:
+  output can wait in a pipe before a read begins.
+- Fixture markers 1/2/3 mean QML completion, animation-start request and quit
+  request. Their IDs are scoped to this fixture; none means “first frame shown.”
+- QSG durations use the tool's internal timing origin and remain uncorrelated.
+  Parent/child time-namespace identifiers are recorded when available; matching
+  identifiers alone do not synchronize tool clocks or establish causality.
+- UTC creation time is metadata, not a timeline alignment anchor. No trace is
+  merged with daemon profiles, IPC counters or compositor histograms.
+
+Before a real cross-process timeline, add bounded transaction IDs propagated
+across the relevant endpoints and measured clock anchors/uncertainty for the
+same boot/time namespace. CPU preparation, GPU completion, KMS presentation and
+optical change must remain distinct. Frame gaps during a static fixture are not
+automatically missed deadlines; these probes set no hardware performance gate.
+
 ## Validation
 
 For a longer unattended mix of Firefox, generated LibreOffice documents, local

@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Probe QuickShell tracing or capture a fixed, isolated QSG support fixture.
+
+This does not attach to a shell, run arbitrary QML, or enable a QML debug server.
+Run the fixture through scripts/dev-job. It is not a performance benchmark.
+"""
+
+import argparse
+import contextlib
+import datetime
+import json
+import os
+from pathlib import Path
+import resource
+import selectors
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+
+
+MAX_OUTPUT = 1 << 20
+MAX_READS = 1024
+MAX_METADATA = 256 << 10
+READ_SIZE = 16 << 10
+QSG_RULES = "qt.scenegraph.time.*=true"
+FIXTURE = """import QtQuick
+import QtQuick.Window
+import Quickshell
+
+ShellRoot {
+    Window {
+        visible: true
+        width: 160
+        height: 100
+        Rectangle {
+            id: block
+            width: 20
+            height: 20
+            color: "#808080"
+            NumberAnimation on x {
+                id: motion
+                running: false
+                from: 0
+                to: 120
+                duration: 500
+                loops: 2
+            }
+        }
+        Component.onCompleted: console.info("WR_TRACE_MARKER 1")
+        Timer {
+            interval: 500
+            running: true
+            onTriggered: {
+                console.info("WR_TRACE_MARKER 2");
+                motion.start();
+            }
+        }
+        Timer {
+            interval: 2000
+            running: true
+            onTriggered: {
+                console.info("WR_TRACE_MARKER 3");
+                Qt.quit();
+            }
+        }
+    }
+}
+"""
+
+
+def monotonic_ns():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def time_namespace(pid="self"):
+    try:
+        return os.readlink(f"/proc/{pid}/ns/time")
+    except OSError:
+        return None
+
+
+def child_limits():
+    os.umask(0o077)
+    # Do not use RLIMIT_FSIZE: it also caps Qt's memory-backed JS VM stack.
+    # Captured bytes are hard-capped; auxiliary regular files are sampled below.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def isolated_environment(home, runtime):
+    """Deliberately do not inherit Qt/QML/debugging, bus, display or account env."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_DATA_HOME": str(home / "data"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "XDG_RUNTIME_DIR": str(runtime),
+        "XDG_CONFIG_DIRS": str(home / "config-dirs"),
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(runtime / "no-session-bus"),
+        "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=" + str(runtime / "no-system-bus"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "QT_QUICK_BACKEND": "software",
+        "QT_ACCESSIBILITY": "0",
+        "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "0",
+        "QS_DISABLE_CRASH_HANDLER": "1",
+        "NO_COLOR": "1",
+    }
+
+
+@contextlib.contextmanager
+def isolation():
+    # Keep the runtime path short enough for QuickShell's Unix IPC, even when
+    # the chosen capture path is long. No host runtime/profile/bus is reused.
+    base = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
+    with tempfile.TemporaryDirectory(prefix="wr-qsg-", dir=base) as temp:
+        root = Path(temp)
+        home, runtime = root / "home", root / "run"
+        home.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700)
+        yield root, isolated_environment(home, runtime)
+
+
+def artifact_usage(root):
+    """Bound the walk as well as files/bytes; never follow auxiliary symlinks."""
+    pending = [Path(root)]
+    result = {"regular_files": 0, "regular_bytes": 0, "largest_regular_file": 0, "entries": 0}
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                result["entries"] += 1
+                if result["entries"] > 128:
+                    return result, True
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(Path(entry.path))
+                elif stat.S_ISREG(info.st_mode):
+                    result["regular_files"] += 1
+                    result["regular_bytes"] += info.st_size
+                    result["largest_regular_file"] = max(result["largest_regular_file"], info.st_size)
+                    if (info.st_size > MAX_OUTPUT or result["regular_bytes"] > 2 * MAX_OUTPUT
+                            or result["regular_files"] > 64):
+                        return result, True
+    return result, False
+
+
+def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda: False, artifact_tree=None):
+    """Bound one owned process group, retaining its leader until cleanup.
+
+    Read timestamps bracket observer reads, NOT producer execution or logging.
+    WNOWAIT keeps the leader PID reserved until the final group signals finish.
+    """
+    began = monotonic_ns()
+    child = subprocess.Popen(
+        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        start_new_session=True, preexec_fn=child_limits,
+    )
+    namespace = time_namespace(child.pid)
+    data = bytearray()
+    reads = []
+    reason = "process_exit"
+    eof = False
+    peak = {}
+
+    def sample_artifacts():
+        if artifact_tree is None:
+            return None
+        try:
+            usage, exceeded = artifact_usage(artifact_tree)
+        except OSError:
+            return "artifact_scan_failed"
+        for key, value in usage.items():
+            peak[key] = max(peak.get(key, 0), value)
+        return "auxiliary_limit" if exceeded else None
+
+    try:
+        os.set_blocking(child.stdout.fileno(), False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+            deadline = began + int(timeout * 1e9)
+            while not eof:
+                if cancelled():
+                    reason = "cancelled"
+                    break
+                issue = sample_artifacts()
+                if issue:
+                    reason = issue
+                    break
+                remaining = (deadline - monotonic_ns()) / 1e9
+                if remaining <= 0:
+                    reason = "timeout"
+                    break
+                for _, _ in selector.select(min(remaining, 0.05)):
+                    before = monotonic_ns()
+                    chunk = os.read(child.stdout.fileno(), READ_SIZE)
+                    after = monotonic_ns()
+                    if not chunk:
+                        eof = True
+                        break
+                    if len(reads) == MAX_READS:
+                        reason = "record_limit"
+                        eof = True
+                        break
+                    saved = chunk[:max(0, limit - len(data))]
+                    reads.append({
+                        "read_begin_ns": before, "read_end_ns": after,
+                        "offset": len(data), "bytes": len(saved),
+                    })
+                    data.extend(saved)
+                    if len(saved) != len(chunk):
+                        reason = "output_limit"
+                        eof = True
+                        break
+            # EOF can precede process exit. Observe, but do not reap the leader:
+            # group IDs cannot then be recycled before TERM/KILL below.
+            if reason == "process_exit":
+                while os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                    issue = sample_artifacts()
+                    if issue:
+                        reason = issue
+                        break
+                    if cancelled() or monotonic_ns() >= deadline:
+                        reason = "cancelled" if cancelled() else "timeout"
+                        break
+                    time.sleep(0.005)
+    finally:
+        # No poll()/wait() above: every signal still names this reserved group.
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            time.sleep(0.05)
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=2)
+        finally:
+            child.stdout.close()
+    issue = sample_artifacts()
+    if issue and reason == "process_exit":
+        reason = issue
+    return {
+        "reason": reason, "returncode": child.returncode,
+        "observer_begin_ns": began, "observer_end_ns": monotonic_ns(),
+        "parent_time_namespace": time_namespace(),
+        "child_time_namespace": namespace, "reads": reads,
+        "sampled_auxiliary_peak": peak,
+    }, bytes(data)
+
+
+def executable(value):
+    found = shutil.which(value)
+    if found is None:
+        raise ValueError("QuickShell executable not found")
+    return str(Path(found).resolve())
+
+
+def qt_tool(name, env, cwd, cancelled):
+    found = shutil.which(name) or (shutil.which("qmlprofiler6") if name == "qmlprofiler" else None)
+    if found:
+        return str(Path(found).resolve())
+    # Distribution Qt tools often live outside PATH. This is a candidate tool
+    # location, not proof that its Qt build matches QuickShell's runtime.
+    paths = shutil.which("qtpaths6") or shutil.which("qtpaths")
+    if paths:
+        result, data = capture(
+            [paths, "--query", "QT_INSTALL_BINS"], env, cwd, timeout=3, limit=4096,
+            cancelled=cancelled, artifact_tree=cwd,
+        )
+        if result["reason"] == "process_exit" and result["returncode"] == 0:
+            directory = data.decode(errors="replace").strip()
+            if directory and "\n" not in directory:
+                candidate = Path(directory) / name
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate.resolve())
+    return None
+
+
+@contextlib.contextmanager
+def cancellation():
+    stopped = [False]
+    previous = {}
+
+    def stop(_sig, _frame):
+        stopped[0] = True
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, stop)
+        yield lambda: stopped[0]
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def probe(qs, env, cwd, cancelled=lambda: False):
+    results = {}
+    for name, args in (("version", ["--version"]), ("help", ["--help"])):
+        result, data = capture([qs, *args], env, cwd, timeout=3, limit=64 << 10,
+                               cancelled=cancelled, artifact_tree=cwd)
+        if result["reason"] != "process_exit" or result["returncode"] != 0:
+            raise ValueError("QuickShell capability probe failed: " + result["reason"])
+        results[name] = data.decode("utf-8", errors="replace")
+    return {
+        "schema": 1,
+        "quickshell": qs,
+        "version": results["version"].strip(),
+        "qml_debug_flag_advertised": "--debug" in results["help"],
+        "qml_profiler_on_path": bool(shutil.which("qmlprofiler") or shutil.which("qmlprofiler6")),
+        "qml_profiler": qt_tool("qmlprofiler", env, cwd, cancelled),
+        "gammaray_on_path": bool(shutil.which("gammaray")),
+        "qml_debug_started": False,
+        "qml_debug_transport_verified": False,
+        "qsg_timing": "unverified_by_probe",
+    }
+
+
+class PrivateOutput:
+    def __init__(self, path):
+        path = Path(os.path.abspath(path))
+        if path.name in ("", ".", ".."):
+            raise ValueError("output must name a new directory")
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            info = os.fstat(parent)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ValueError("output parent must be user-owned and not group/world writable")
+            os.mkdir(path.name, 0o700, dir_fd=parent)
+            self.fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+        finally:
+            os.close(parent)
+
+    def write(self, name, data):
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=self.fd)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+
+    def report(self, value):
+        data = (json.dumps(value, indent=2) + "\n").encode()
+        if len(data) > MAX_METADATA:
+            raise ValueError("capture metadata exceeds its limit")
+        self.write("capture.next.json", data)
+        os.rename("capture.next.json", "capture.json", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+
+    def close(self):
+        os.close(self.fd)
+
+
+def fixture(qs, path, cancelled=lambda: False):
+    output = PrivateOutput(path)
+    report = {
+        "schema": 1, "complete": False, "reason": "incomplete",
+        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "fixture": "qsg-support-v1", "qpa": "offscreen", "renderer": "software",
+        "clock": "CLOCK_MONOTONIC", "timestamp_endpoint": "observer_read_not_emission",
+        "qsg_duration_origin": "tool_internal_not_correlated",
+        "cross_process_timeline_merged": False,
+        "qml_debug_started": False,
+        "captured_log_hard_limit": MAX_OUTPUT,
+        "auxiliary_files_guard": "sampled_regular_files_not_filesystem_quota",
+        "interpretation": "synthetic support probe, not shell/GPU/KMS/optical latency",
+    }
+    try:
+        output.report(report)  # A crash/error must not leave a fabricated success.
+        with cancellation() as stopped, isolation() as (root, env):
+            report["capabilities"] = probe(qs, env, root, cancelled=lambda: stopped() or cancelled())
+            config = root / "shell.qml"
+            config.write_text(FIXTURE)
+            os.chmod(config, 0o600)
+            env.update({"QSG_INFO": "1", "QSG_RENDER_TIMING": "1"})
+            result, data = capture(
+                [qs, "--no-color", "--log-rules", QSG_RULES, "-p", str(config)],
+                env, root, cancelled=lambda: stopped() or cancelled(), artifact_tree=root,
+            )
+            output.write("qsg.log", data)
+            report.update(result)
+            report["bytes"] = len(data)
+            report["qsg_timing_lines"] = sum(b"qt.scenegraph.time." in line for line in data.splitlines())
+            report["fixture_markers_seen"] = [
+                marker for marker in (1, 2, 3)
+                if f"WR_TRACE_MARKER {marker}".encode() in data
+            ]
+            report["complete"] = (
+                result["reason"] == "process_exit" and result["returncode"] == 0
+                and report["qsg_timing_lines"] > 0 and report["fixture_markers_seen"] == [1, 2, 3]
+            )
+            if result["reason"] == "process_exit":
+                report["reason"] = (
+                    "complete" if report["complete"] else
+                    "process_failed" if result["returncode"] != 0 else "timing_unavailable"
+                )
+        output.report(report)
+        return 0 if report["complete"] else 1
+    finally:
+        output.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("probe", "fixture"):
+        command = commands.add_parser(name)
+        command.add_argument("--qs", default="qs", help="trusted QuickShell executable")
+        if name == "fixture":
+            command.add_argument("--output", required=True, help="new private capture directory")
+    args = parser.parse_args(argv)
+    try:
+        qs = executable(args.qs)
+        if args.command == "fixture":
+            code = fixture(qs, args.output)
+            print("trace-shell: " + ("complete" if code == 0 else "incomplete")
+                  + "; see " + str(Path(args.output) / "capture.json"))
+            return code
+        with cancellation() as stopped, isolation() as (root, env):
+            print(json.dumps(probe(qs, env, root, cancelled=stopped), indent=2))
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"trace-shell: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
