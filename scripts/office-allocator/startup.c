@@ -5,6 +5,7 @@
 #include <gnu/libc-version.h>
 #include <inttypes.h>
 #include <malloc.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -19,7 +20,9 @@
 #include <unistd.h>
 
 #define XML_LIMIT 65536
+static int listener = -1;
 static int channel = -1;
+static pid_t controller_pid;
 struct buffer {
     char xml[XML_LIMIT];
     size_t used;
@@ -69,6 +72,25 @@ static void failed_sample(unsigned code)
 static void *observe(void *unused)
 {
     (void)unused;
+    // Each startup process has its OWN endpoint. The controller connects once,
+    // only after UNO readiness and containment identify the measured server.
+    // Never accept a second client, including after a credential failure.
+    struct pollfd pending = {.fd = listener, .events = POLLIN};
+    int ready = poll(&pending, 1, 25000); // Existing parent Office readiness ceiling.
+    if (ready == 1 && (pending.revents & POLLIN))
+        channel = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+    close(listener);
+    listener = -1;
+    if (channel < 0)
+        return NULL;
+    struct timeval send_limit = {.tv_sec = 2}, idle_limit = {.tv_sec = 600};
+    struct ucred peer;
+    socklen_t peer_size = sizeof(peer);
+    if (getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size)
+        || peer.pid != controller_pid || peer.uid != getuid()
+        || setsockopt(channel, SOL_SOCKET, SO_SNDTIMEO, &send_limit, sizeof(send_limit))
+        || setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &idle_limit, sizeof(idle_limit)))
+        goto done;
     // Allocate the observer's stream once, before the first snapshot.
     // Pass the buffer as the cookie rather than modifying unescaped globals:
     // glibc marks malloc_info leaf, although its FILE can call our writer.
@@ -122,7 +144,7 @@ done:
 __attribute__((constructor)) static void prepare(void)
 {
     const char *target = getenv("WHITEROSE_OFFICE_ALLOCATOR_EXE");
-    const char *endpoint = getenv("WHITEROSE_OFFICE_ALLOCATOR_SOCKET");
+    const char *endpoint = getenv("WHITEROSE_OFFICE_ALLOCATOR_SOCKET_PREFIX");
     const char *controller = getenv("WHITEROSE_OFFICE_ALLOCATOR_PARENT");
     struct stat own, expected;
     if (!target || !endpoint || !controller || getuid() != geteuid()
@@ -130,28 +152,25 @@ __attribute__((constructor)) static void prepare(void)
         || own.st_dev != expected.st_dev || own.st_ino != expected.st_ino)
         return; // Shell/oosplash and every non-target executable stay inactive.
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    size_t length = strlen(endpoint);
     char *end;
     long parent = strtol(controller, &end, 10);
-    if (!length || length > sizeof(address.sun_path) - 2 || parent <= 0 || *end)
+    if (!*endpoint || parent <= 0 || *end || (pid_t)parent != parent)
         return;
-    memcpy(address.sun_path + 1, endpoint, length); // Linux abstract Unix socket.
+    controller_pid = (pid_t)parent;
+    int length = snprintf(address.sun_path + 1, sizeof(address.sun_path) - 1,
+                          "%s-%ld", endpoint, (long)getpid());
+    if (length <= 0 || (size_t)length >= sizeof(address.sun_path) - 1)
+        return;
     unsetenv("LD_PRELOAD");
     unsetenv("WHITEROSE_OFFICE_ALLOCATOR_EXE");
-    unsetenv("WHITEROSE_OFFICE_ALLOCATOR_SOCKET");
+    unsetenv("WHITEROSE_OFFICE_ALLOCATOR_SOCKET_PREFIX");
     unsetenv("WHITEROSE_OFFICE_ALLOCATOR_PARENT");
-    channel = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (channel < 0)
+    listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (listener < 0)
         return;
-    struct timeval send_limit = {.tv_sec = 2}, idle_limit = {.tv_sec = 600};
-    struct ucred peer;
-    socklen_t size = sizeof(peer);
-    if (setsockopt(channel, SOL_SOCKET, SO_SNDTIMEO, &send_limit, sizeof(send_limit))
-        || setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &idle_limit, sizeof(idle_limit))
-        || connect(channel, (struct sockaddr *)&address,
-                   (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + length))
-        || getsockopt(channel, SOL_SOCKET, SO_PEERCRED, &peer, &size)
-        || peer.pid != parent || peer.uid != getuid())
+    if (bind(listener, (struct sockaddr *)&address,
+             (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + (size_t)length))
+        || listen(listener, 1))
         goto failed;
     pthread_attr_t attr;
     if (pthread_attr_init(&attr))
@@ -166,6 +185,6 @@ __attribute__((constructor)) static void prepare(void)
     if (!error)
         return;
 failed:
-    close(channel);
-    channel = -1;
+    close(listener);
+    listener = -1;
 }

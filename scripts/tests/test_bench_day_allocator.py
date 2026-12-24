@@ -1,7 +1,9 @@
+import contextlib
 import json
 import os
 from pathlib import Path
 import socket
+import select
 import struct
 import subprocess
 import sys
@@ -29,7 +31,6 @@ def probe(root, reply):
     value.root = root
     value.report = {"complete": False, "checkpoints": {}}
     value.channel = Mock()
-    value.listener = None
     value._read = Mock(side_effect=[*(bytes([byte]) for byte in reply.split(b"\n", 1)[0] + b"\n"),
                                    reply.split(b"\n", 1)[1]])
     return value
@@ -121,34 +122,58 @@ class AllocatorTests(unittest.TestCase):
         for pid, uid, samefile in ((11, os.getuid(), True), (10, os.getuid() + 1, True),
                                    (10, os.getuid(), False)):
             value = allocator.Probe.__new__(allocator.Probe)
-            value.listener = Mock()
-            value.channel = Mock()
-            value.listener.accept.return_value = (value.channel, None)
-            value.channel.getsockopt.return_value = struct.pack("3i", pid, uid, 0)
+            value.channel = None
+            value.endpoint = "owned-test"
+            channel = Mock()
+            channel.getsockopt.return_value = struct.pack("3i", pid, uid, 0)
             value.executable = Path("/not-executed")
             value.report = {}
             with self.subTest(pid=pid, uid=uid, samefile=samefile), \
-                    patch.object(Path, "samefile", return_value=samefile), self.assertRaisesRegex(RuntimeError, "peer"):
-                value.accept_server(10)
+                    patch.object(allocator.socket, "socket", return_value=channel), \
+                    patch.object(Path, "samefile", return_value=samefile) as inspect, \
+                    self.assertRaisesRegex(RuntimeError, "peer"):
+                value.connect_server(10)
+            channel.connect.assert_called_once_with("\0owned-test-10")
             self.assertEqual(value.report["failure"]["stage"], "startup_peer")
             self.assertEqual(value.report["startup_peer"]["pid"], pid)
             self.assertEqual(value.report["startup_peer"]["expected_pid"], 10)
             if pid != 10 or uid != os.getuid():
                 self.assertIsNone(value.report["startup_peer"]["executable_matches"])
+                inspect.assert_not_called()
             value.close()
             self.assertIsNone(value.channel)
 
-    def test_startup_timeout_is_retained_and_listener_closed_without_retry(self):
+    def test_startup_timeout_is_retained_and_channel_closed_without_retry(self):
         value = allocator.Probe.__new__(allocator.Probe)
-        value.listener = Mock()
-        listener = value.listener
         value.channel = None
+        value.endpoint = "owned-test"
+        channel = Mock()
         value.report = {}
-        listener.accept.side_effect = TimeoutError()
-        with self.assertRaisesRegex(RuntimeError, "no reconnect"):
-            value.accept_server(10)
-        listener.accept.assert_called_once()
-        listener.close.assert_called_once()
+        channel.connect.side_effect = TimeoutError()
+        with patch.object(allocator.socket, "socket", return_value=channel) as create:
+            with self.assertRaisesRegex(RuntimeError, "no reconnect"):
+                value.connect_server(10)
+            with self.assertRaisesRegex(RuntimeError, "no reconnect"):
+                value.connect_server(10)
+            create.assert_called_once()
+        channel.connect.assert_called_once()
+        channel.close.assert_called_once()
+        self.assertIsNone(value.channel)
+        self.assertFalse(value.report["complete"])
+        # The original failing connection's error remains available; the
+        # repeated API misuse never opens a new connection.
+        self.assertEqual(value.report["startup_connection"]["expected_pid"], 10)
+        self.assertEqual(value.report["failure"]["error_type"], "TimeoutError")
+
+    def test_startup_connection_timeout_witness_keeps_original_error_type(self):
+        value = allocator.Probe.__new__(allocator.Probe)
+        value.channel = None
+        value.endpoint = "owned-test"
+        value.report = {}
+        channel = Mock()
+        channel.connect.side_effect = TimeoutError()
+        with patch.object(allocator.socket, "socket", return_value=channel), self.assertRaises(RuntimeError):
+            value.connect_server(10)
         self.assertEqual(value.report["failure"]["error_type"], "TimeoutError")
 
     def test_existing_interposers_and_allocator_tuning_are_not_removed_or_overridden(self):
@@ -189,43 +214,78 @@ class AllocatorTests(unittest.TestCase):
                 office = clients.Office(root, "/script", "pipe", allocator=diagnostic)
                 self.assertEqual(launch.call_args_list[0].kwargs["env"], {"LD_PRELOAD": "/test.so"})
                 self.assertNotIn("env", launch.call_args_list[1].kwargs)
-                diagnostic.accept_server.assert_called_once_with(123)
+                diagnostic.connect_server.assert_not_called()
                 office.close()
+
+    def test_containment_checks_precede_startup_connection_and_failure_prevents_it(self):
+        events = []
+        diagnostic = Mock()
+        diagnostic.connect_server.side_effect = lambda pid: events.append(("connect", pid))
+        office = Mock(child=Mock(pid=11), server_pid=22, allocator=diagnostic)
+        health = Mock()
+        health.memory.require_contained.side_effect = lambda role, pid: events.append((role, pid))
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(runner.subprocess, "check_output", return_value="test version"):
+            runner.office_details(Path(temp), {}, health, office)
+            self.assertEqual(events, [("office", 11), ("office", 22), ("connect", 22)])
+            diagnostic.connect_server.reset_mock()
+            health.memory.require_contained.side_effect = RuntimeError("not contained")
+            with self.assertRaisesRegex(RuntimeError, "not contained"):
+                runner.office_details(Path(temp), {}, health, office)
+            diagnostic.connect_server.assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("WHITEROSE_TEST_OFFICE_ALLOCATOR") == "1",
                      "opt-in native startup probe test; explicitly build first")
 class AllocatorNativeTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def target(self, diagnostic, script=None, environment=None):
+        code = "import sys; print('READY',flush=True); " + (script or "sys.stdin.read()")
+        child = subprocess.Popen([sys.executable, "-B", "-c", code],
+                                 env=diagnostic.environment() if environment is None else environment,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 2)[0], "owned target did not become ready")
+            self.assertEqual(child.stdout.readline(), b"READY\n")
+            yield child
+        finally:
+            try:
+                child.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate(timeout=3)
+                self.fail("owned native-test child failed to exit")
+
     def test_real_unix_peer_mismatch_is_rejected_not_skipped(self):
         with tempfile.TemporaryDirectory() as temp:
             diagnostic = allocator.Probe(temp)
             diagnostic.executable = Path(sys.executable).resolve()
-            child = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"],
-                                     env=diagnostic.environment(), stdin=subprocess.PIPE)
             try:
-                with self.assertRaisesRegex(RuntimeError, "no reconnect"):
-                    diagnostic.accept_server(os.getpid())
-                self.assertEqual(diagnostic.report["startup_peer"]["pid"], child.pid)
-                self.assertFalse(diagnostic.report["startup_peer"]["pid_matches"])
-                self.assertIsNone(diagnostic.report["startup_peer"]["executable_matches"])
-                self.assertFalse(diagnostic.report["complete"])
-                self.assertIsNone(diagnostic.listener)
-                self.assertIsNone(diagnostic.channel)
+                # An owned fixture occupies the requested PID's endpoint, but
+                # is NOT that process. SO_PEERCRED must still reject it.
+                with self.target(diagnostic, environment=dict(os.environ)) as child, \
+                        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wrong:
+                    wrong.bind("\0" + diagnostic.endpoint + "-" + str(child.pid))
+                    wrong.listen(1)
+                    with self.assertRaisesRegex(RuntimeError, "no reconnect"):
+                        diagnostic.connect_server(child.pid)
+                    self.assertEqual(diagnostic.report["startup_peer"]["pid"], os.getpid())
+                    self.assertFalse(diagnostic.report["startup_peer"]["pid_matches"])
+                    self.assertIsNone(diagnostic.report["startup_peer"]["executable_matches"])
+                    self.assertFalse(diagnostic.report["complete"])
+                    self.assertIsNone(diagnostic.channel)
             finally:
                 diagnostic.close()
-                child.communicate(timeout=3)
 
     def test_non_target_executable_never_connects_or_starts_sampler(self):
         with tempfile.TemporaryDirectory() as temp:
             diagnostic = allocator.Probe(temp)
             try:
-                # The target remains soffice.bin: this owned Python must not activate.
-                result = subprocess.run([sys.executable, "-B", "-c", "pass"],
-                                        env=diagnostic.environment(), capture_output=True, timeout=3)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                diagnostic.listener.setblocking(False)
-                with self.assertRaises(BlockingIOError):
-                    diagnostic.listener.accept()
+                # The target remains soffice.bin: Python must not bind an endpoint.
+                with self.target(diagnostic) as child, self.assertRaises(RuntimeError):
+                    diagnostic.connect_server(child.pid)
+                self.assertNotIn("startup_peer", diagnostic.report)
+                self.assertFalse(diagnostic.report["complete"])
             finally:
                 diagnostic.close()
 
@@ -235,30 +295,62 @@ class AllocatorNativeTests(unittest.TestCase):
             # A fresh owned Python process stands in for the selected ELF here;
             # this test starts no Office and reads no documents.
             diagnostic.executable = Path(sys.executable).resolve()
-            child = subprocess.Popen(
-                [sys.executable, "-B", "-c",
-                 "import os,sys; print(any(k=='LD_PRELOAD' or k.startswith('WHITEROSE_OFFICE_ALLOCATOR_') "
-                 "for k in os.environ), flush=True); sys.stdin.read()"],
-                env=diagnostic.environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
-                diagnostic.accept_server(child.pid)
-                for name in allocator.CHECKPOINTS:
-                    try:
-                        diagnostic.snapshot(name)
-                    except RuntimeError as exc:
-                        self.fail(f"{exc}; bounded report: {diagnostic.report}")
-                self.assertTrue(diagnostic.report["complete"])
-                self.assertEqual(len(list(Path(temp).glob("allocator-*.xml"))), 4)
-                self.assertEqual(set(diagnostic.report["recovered_minus_warm"]), {
-                    "arenas", "arena_system_bytes", "arena_reported_free_bytes",
-                    "arena_fastbin_free_bytes", "arena_rest_free_bytes",
-                    "arena_not_reported_free_bytes", "malloc_mmap_bytes"})
-                diagnostic.close()
-                output, errors = child.communicate(timeout=3)
-                self.assertEqual(child.returncode, 0, errors)
-                self.assertEqual(output, b"False\n")
+                code = ("import os; print(any(k=='LD_PRELOAD' or k.startswith('WHITEROSE_OFFICE_ALLOCATOR_') "
+                        "for k in os.environ), flush=True); sys.stdin.read()")
+                with self.target(diagnostic, code) as child:
+                    self.assertTrue(select.select([child.stdout], [], [], 2)[0])
+                    self.assertEqual(child.stdout.readline(), b"False\n")
+                    diagnostic.connect_server(child.pid)
+                    for name in allocator.CHECKPOINTS:
+                        try:
+                            diagnostic.snapshot(name)
+                        except RuntimeError as exc:
+                            self.fail(f"{exc}; bounded report: {diagnostic.report}")
+                    self.assertTrue(diagnostic.report["complete"])
+                    self.assertEqual(len(list(Path(temp).glob("allocator-*.xml"))), 4)
+                    self.assertEqual(set(diagnostic.report["recovered_minus_warm"]), {
+                        "arenas", "arena_system_bytes", "arena_reported_free_bytes",
+                        "arena_fastbin_free_bytes", "arena_rest_free_bytes",
+                        "arena_not_reported_free_bytes", "malloc_mmap_bytes"})
+                    diagnostic.close()
             finally:
                 diagnostic.close()
-                if child.poll() is None:
-                    child.kill()
-                child.communicate(timeout=3)
+
+    def test_earlier_startup_process_cannot_steal_selected_pid_connection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            diagnostic = allocator.Probe(temp)
+            diagnostic.executable = Path(sys.executable).resolve()
+            try:
+                with self.target(diagnostic) as early, self.target(diagnostic) as server:
+                    diagnostic.connect_server(server.pid)
+                    self.assertNotEqual(early.pid, server.pid)
+                    self.assertEqual(diagnostic.report["startup_peer"]["pid"], server.pid)
+                    self.assertEqual(diagnostic.report["transport"], allocator.TRANSPORT)
+                    for name in allocator.CHECKPOINTS:
+                        diagnostic.snapshot(name)
+                    self.assertTrue(diagnostic.report["complete"])
+                    diagnostic.close()
+            finally:
+                diagnostic.close()
+
+    def test_native_server_rejects_wrong_controller_without_reaccepting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            diagnostic = allocator.Probe(temp)
+            diagnostic.executable = Path(sys.executable).resolve()
+            environment = diagnostic.environment()
+            environment["WHITEROSE_OFFICE_ALLOCATOR_PARENT"] = str(os.getpid() + 1)
+            try:
+                with self.target(diagnostic, environment=environment) as server:
+                    diagnostic.connect_server(server.pid)
+                    with self.assertRaisesRegex(RuntimeError, "no retry"):
+                        diagnostic.snapshot("cold")
+                    self.assertFalse(diagnostic.report["complete"])
+                    self.assertEqual(diagnostic.report["checkpoints"], {})
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as second, self.assertRaises(OSError):
+                        second.settimeout(2)
+                        second.connect("\0" + diagnostic.endpoint + "-" + str(server.pid))
+                    with self.assertRaisesRegex(RuntimeError, "no reconnect"):
+                        diagnostic.connect_server(server.pid)
+            finally:
+                diagnostic.close()

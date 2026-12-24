@@ -427,20 +427,23 @@ extend it to overnight operation.
 
 ### Optional glibc allocator snapshots
 
-**Experimental; Office integration is not qualified.** The first tested
-Office launch stopped at the startup peer-identity check, before any document
-action or allocator snapshot; its failure and verified cleanup remain saved.
-The generated profile records a native restart-in-progress state. Do not
-weaken peer checks, skip stale connections, recycle the app or replay that
-study to work around this. Allocator attribution remains unresolved.
+**Experimental; short wiring verified, longer retention work unqualified.**
+The original shared startup-connection attempt failed peer identity before any
+document action or snapshot; it remains preserved. The first PID-addressed
+smoke attempt stopped at the AC power precondition before launching Office.
+After an explicit user request with power connected, a fresh smoke check passed
+one warm-up, three repetitions, all four allocator snapshots, peer/source/
+lifecycle checks and independent watchdog cleanup. Both earlier stops remain
+unchanged. Do not weaken health/peer checks or retry a stopped study
+automatically.
 
-For a separately approved startup-protocol investigation, the checkout-local
-probe can be explicitly built and a short diagnostic previewed/run:
+For an explicitly requested wiring check, on verified AC power, build the
+checkout-local probe and preview/run a separate fresh smoke diagnostic:
 
 ```sh
 scripts/bench-day prepare-office-allocator
-scripts/bench-day plan --workload office-retention --office-allocator --iterations 20 --max-minutes 5
-scripts/bench-day run --workload office-retention --office-allocator --iterations 20 --max-minutes 5
+scripts/bench-day plan --workload office-retention --office-allocator --smoke
+scripts/bench-day run --workload office-retention --office-allocator --smoke
 ```
 
 This requires Linux/glibc, an existing C compiler/headers and native
@@ -451,27 +454,54 @@ overnight workloads, and does not relax any ordinary health/resource/time
 guard. Existing `LD_PRELOAD`, `LD_AUDIT`, `MALLOC_*` or `GLIBC_TUNABLES` settings
 are rejected, not removed or replaced.
 
-The library is loaded only for the new private Office launch. It activates
-only in the selected executable, clears its diagnostic environment there
-before descendants launch, and uses one observer thread and a private Unix
-connection. Both peers verify credentials; the controller also checks the
-owned Office PID and executable. There is no TCP listener, allocation
-interposition, stack tracing, running-process injection, forced GC,
-`malloc_trim`, `mallopt`, or extra UNO action.
+The library is loaded only for the new private Office launch. At startup, the
+selected executable binds a Unix endpoint named with a random run prefix and
+its own PID, clears its diagnostic environment before descendants launch, and
+starts one observer thread. After existing UNO readiness and launcher/server
+cgroup-containment checks, the controller connects **once** to the reported
+server PID's endpoint. Both peers verify PID/UID; the controller also checks the
+executable. An earlier native initialization process has a different endpoint:
+there is no shared queue to skip/filter or reconnection to a replacement.
+The observer accepts only one connection, even if its credentials fail.
+
+No profile preinitialization, preference changes or controller-initiated app
+recycling are performed. Native initialization before the cold checkpoint is
+outside the measured lifetime; the same ready server must survive all four
+checkpoints. The existing process-start/containment guard and single connection
+fail closed on replacement. There is no TCP listener, allocation interposition,
+stack tracing, running-process injection, forced GC, `malloc_trim`, `mallopt`,
+or extra UNO action.
 
 Exactly four ordered `malloc_info(3)` snapshots follow the existing
-cold/warm/repeated/recovered process-memory checkpoints. Each request has a
-two-second parent deadline and a 64 KiB XML limit; header/schema/node limits
-also fail closed. An opted-in diagnostic failure stops the run, retains a
-bounded error witness and never retries or falls back to an ordinary run.
+cold/warm/repeated/recovered process-memory checkpoints. Parent connection and
+snapshot deadlines remain two seconds, with a 64 KiB XML limit;
+header/schema/node limits also fail closed. At startup only, the observer waits
+up to the existing 25-second Office-readiness ceiling for its single client.
+An opted-in diagnostic failure stops the run, retains a bounded error witness
+and never retries or falls back to an ordinary run.
 
-`results.json` and `summary.json` expose `office_allocator`: verified peer,
-source/binary/compiler provenance, monotonic request/collection/receipt
+`results.json` and `summary.json` expose `office_allocator`: transport
+`pid-addressed-unix-v2`, verified peer, C/binary/compiler and Python-harness
+source provenance, monotonic request/collection/receipt
 intervals, checkpoint counters and recovered-minus-warm deltas. The four
 `allocator-*.xml` files remain local, created exclusively rather than replacing
 evidence; hashes and parsed numeric counters enter the ordinary allowlisted
 bundle, not raw XML. The observer adds a thread, stream and fixed buffer, so
-keep these runs separate from ordinary memory/performance measurements.
+keep these runs separate from ordinary memory/performance measurements and
+from the original shared-connection protocol. A precondition stop before probe
+creation has no allocator report or snapshots; those fields are unavailable,
+not a passing integration check.
+
+The tested smoke retained about 83 MiB process-tree PSS above its one-action
+warm baseline after two recovery seconds. Separately, server glibc arena
+virtual bytes grew by 81,911,808; reported free-bin bytes grew by 69,458,242
+(about 85% of that **virtual arena growth**, not of PSS). The
+not-reported-free remainder grew by 12,453,566 and glibc mmap allocation bytes
+were unchanged. This records substantial allocator-reported free space, not
+object reachability, leak size or reclaimable resident bytes. Do not subtract
+free-bin counters from PSS, pool this short protocol with longer pilots, or
+call the old application failure explained. Its four XML snapshots peaked at
+49,536/65,536 bytes; a longer capture may still stop at the unchanged limit.
 
 Interpret the fields narrowly:
 

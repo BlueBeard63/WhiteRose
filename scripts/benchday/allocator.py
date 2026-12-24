@@ -18,6 +18,7 @@ TOOLS = ROOT / "build/office-allocator"
 CHECKPOINTS = ("cold", "warm", "repeated", "recovered")
 XML_LIMIT = 65536
 TIMEOUT = 2
+TRANSPORT = "pid-addressed-unix-v2"
 NOTE = ("glibc virtual allocator accounting for the server only, not resident PSS or live-object sizes. "
         "Reported free bins omit thread caches; absent fastbin totals remain null (glibc 2.43 removed fastbins). "
         "Not-reported-free includes metadata and application caches. "
@@ -119,8 +120,8 @@ def parse_xml(data):
 class Probe:
     def __init__(self, root):
         self.root = Path(root)
-        self.report = {"complete": False, "checkpoints": {}, "note": NOTE}
-        self.listener = self.channel = None
+        self.report = {"complete": False, "checkpoints": {}, "note": NOTE, "transport": TRANSPORT}
+        self.channel = None
         # Do not remove/change an existing allocator, interposer or tuning policy.
         if any(key in ("LD_PRELOAD", "LD_AUDIT", "GLIBC_TUNABLES") or key.startswith("MALLOC_") for key in os.environ):
             raise ValueError("Allocator diagnostics require an untuned environment without existing preload/audit")
@@ -136,29 +137,32 @@ class Probe:
         self.report["provenance"] = {key: self.build[key] for key in (
             "source_sha256", "binary_sha256", "compiler")}
         self.report["provenance"]["executable_sha256"] = digest(self.executable, "sha256")
-        try:
-            self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self.listener.settimeout(TIMEOUT)
-            self.listener.bind("\0" + self.endpoint)
-            self.listener.listen(1)
-        except BaseException:
-            self.close()
-            raise
+        self.report["provenance"]["harness_sha256"] = {
+            name: digest(Path(__file__).with_name(name), "sha256")
+            for name in ("allocator.py", "clients.py", "retention.py", "runner.py")}
 
     def environment(self):
         if selected() != self.build:
             raise RuntimeError("Allocator probe selection changed before launch")
         return {**os.environ, "LD_PRELOAD": self.build["library"],
                 "WHITEROSE_OFFICE_ALLOCATOR_EXE": str(self.executable),
-                "WHITEROSE_OFFICE_ALLOCATOR_SOCKET": self.endpoint,
+                "WHITEROSE_OFFICE_ALLOCATOR_SOCKET_PREFIX": self.endpoint,
                 "WHITEROSE_OFFICE_ALLOCATOR_PARENT": str(os.getpid())}
 
-    def accept_server(self, pid):
-        """One startup connection, never skip a mismatched peer or reconnect."""
+    def connect_server(self, pid):
+        """Connect once to the contained, ready server's startup-only endpoint."""
         try:
-            self.channel, _ = self.listener.accept()
-            self.listener.close()
-            self.listener = None
+            if self.channel is not None or "startup_connection" in self.report:
+                raise RuntimeError("Allocator startup connection already attempted")
+            self.report["startup_connection"] = {"expected_pid": pid if type(pid) is int else None,
+                                                 "started_at": time.monotonic()}
+            if type(pid) is not int or pid <= 0:
+                raise ValueError("Invalid owned Office server PID")
+            self.channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.channel.settimeout(TIMEOUT)
+            # The PID is part of the endpoint, not a filter over a queue of
+            # unrelated startup peers. There is no accept/retry/reconnect loop.
+            self.channel.connect("\0" + self.endpoint + "-" + str(pid))
             actual_pid, uid, _gid = struct.unpack("3i", self.channel.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
             peer = {"observed_at": time.monotonic(), "pid": actual_pid, "expected_pid": pid,
@@ -173,7 +177,8 @@ class Probe:
             self.report["server_pid"] = pid
             self.report["peer_verified"] = True
         except (OSError, ValueError, RuntimeError) as exc:
-            self.report["failure"] = {"stage": "startup_peer", "error_type": type(exc).__name__}
+            self.report["complete"] = False
+            self.report.setdefault("failure", {"stage": "startup_peer", "error_type": type(exc).__name__})
             self.close()
             raise RuntimeError("Office allocator startup peer verification failed; no reconnect or fallback") from None
 
@@ -243,8 +248,6 @@ class Probe:
             raise RuntimeError("Office allocator diagnostic failed; no retry or unprofiled fallback") from None
 
     def close(self):
-        for name in ("channel", "listener"):
-            stream = getattr(self, name, None)
-            if stream is not None:
-                stream.close()
-                setattr(self, name, None)
+        if self.channel is not None:
+            self.channel.close()
+            self.channel = None

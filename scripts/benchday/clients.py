@@ -374,8 +374,6 @@ class Office:
             self.server_pid = int((self.root / "soffice.pid").read_text().strip())
             if self.server_pid <= 0:
                 raise RuntimeError("LibreOffice did not report a valid server process ID")
-            if allocator is not None:
-                allocator.accept_server(self.server_pid)
         except BaseException:
             self.close()
             raise

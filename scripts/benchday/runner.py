@@ -523,6 +523,8 @@ def run_overnight(root, settings, report, pages, health, browser, office, signat
 def office_details(root, report, health, office):
     health.memory.require_contained("office", office.child.pid)
     health.memory.require_contained("office", office.server_pid)
+    if office.allocator is not None:
+        office.allocator.connect_server(office.server_pid)
     report["office_automation"] = {"protocol": "persistent UNO bridge",
                                   "open_documents_between_actions": 0, "app_recycling": False}
     report["libreoffice_version"] = subprocess.check_output(

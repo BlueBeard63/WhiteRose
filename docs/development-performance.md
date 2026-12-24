@@ -601,10 +601,16 @@ tail-latency, power or eight-hour-stability claim.
 - **Office attribution:** see [the retention diagnostic](daily-use-benchmark.md#bounded-office-retention-pilot).
   Anonymous retained growth and the older generic failure remain unresolved.
   Short successful diagnostics do not establish that either is fixed. An
-  experimental startup-only glibc snapshot probe passes native protocol tests,
-  but its Office attempt stopped at the peer-identity guard before any action
-  or snapshot. Office integration is unqualified; do not bypass that guard,
-  accept another peer or automatically replay the failed attempt.
+  experimental startup-only glibc snapshot probe now uses a PID-addressed Unix
+  endpoint after readiness/containment checks, rather than filtering an early
+  shared connection queue. Native protocol tests and one explicitly requested,
+  AC-verified Office smoke passed (one warm-up, three repetitions, four
+  snapshots, matching server identity and watchdog cleanup). Earlier startup
+  identity and AC-precondition failures remain preserved. The smoke found
+  substantial glibc-reported free-bin growth, not an attributed leak or
+  reclaimable-PSS measurement. Longer retention, allocation/object attribution
+  and the historical application failure remain open; do not bypass guards,
+  accept another peer or automatically replay a stopped attempt.
 - **Physical display:** requires an explicitly scheduled, separate throwaway
   DRM test login with work saved and an agreed exit/restore plan. Enable the
   existing frame-stat option at startup, not by restarting the person's running
