@@ -350,20 +350,22 @@ def _office_serve(root, journal):
 
 
 class Office:
-    def __init__(self, root, script, pipe):
+    def __init__(self, root, script, pipe, allocator=None):
         self.root, self.script = Path(root), str(script)
         self.child = self.helper = None
+        self.allocator = allocator
         self.reply = b""
         self.last_failure = None
         self.log = (self.root / "libreoffice.log").open("w")
-        self.child = subprocess.Popen(
-            ["libreoffice", f"-env:UserInstallation={(self.root / 'office-profile').as_uri()}",
-              "--norestore", "--nodefault", "--nofirststartwizard", "--nologo",
-              f"--pidfile={self.root / 'soffice.pid'}",
-             f"--accept=pipe,name={pipe};urp;StarOffice.ComponentContext"],
-            stdout=self.log, stderr=self.log, start_new_session=True,
-        )
         try:
+            self.child = subprocess.Popen(
+                ["libreoffice", f"-env:UserInstallation={(self.root / 'office-profile').as_uri()}",
+                 "--norestore", "--nodefault", "--nofirststartwizard", "--nologo",
+                 f"--pidfile={self.root / 'soffice.pid'}",
+                 f"--accept=pipe,name={pipe};urp;StarOffice.ComponentContext"],
+                stdout=self.log, stderr=self.log, start_new_session=True,
+                env=allocator.environment() if allocator is not None else None,
+            )
             self.helper = subprocess.Popen(
                 [sys.executable, "-B", self.script, "_office", str(self.root), "--serve"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, start_new_session=True,
@@ -372,6 +374,8 @@ class Office:
             self.server_pid = int((self.root / "soffice.pid").read_text().strip())
             if self.server_pid <= 0:
                 raise RuntimeError("LibreOffice did not report a valid server process ID")
+            if allocator is not None:
+                allocator.accept_server(self.server_pid)
         except BaseException:
             self.close()
             raise

@@ -119,6 +119,30 @@ class RetentionTests(unittest.TestCase):
             self.assertNotIn("recovered", report["retention"]["checkpoints"])
             self.assertIsNone(report["retention"]["summary"]["retained_growth_from_warm_bytes"])
 
+    def test_opt_in_allocator_observations_follow_memory_checkpoints_without_extra_actions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "fixture.odt").write_bytes(b"fixed")
+            events = []
+            observer = SimpleNamespace(context={}, checkpoint_memory=lambda: events.append("memory") or memory_row(100))
+            office = SimpleNamespace(action=Mock(return_value={}),
+                                     allocator=SimpleNamespace(snapshot=lambda name: events.append(name)))
+            settings = runner.plan(arguments(smoke=True, office_allocator=True), {"logical_cpus": 16})
+            report = {"complete": False}
+            retention.run(root, settings, report, observer, office, lambda *_: None, lambda _: None)
+            self.assertTrue(report["complete"])
+            self.assertEqual(office.action.call_count, 4)
+            self.assertEqual(events, ["memory", "cold", "memory", "warm",
+                                      "memory", "repeated", "memory", "recovered"])
+            office.action.reset_mock()
+            office.allocator.snapshot = Mock(side_effect=RuntimeError("probe failed"))
+            report = {"complete": False}
+            with self.assertRaisesRegex(RuntimeError, "probe failed"):
+                retention.run(root, settings, report, observer, office, lambda *_: None, lambda _: None)
+            office.action.assert_not_called()
+            self.assertFalse(report["complete"])
+            self.assertNotIn("recovered", report["retention"]["checkpoints"])
+
     def test_journal_is_bounded_and_never_accepts_arbitrary_stage_text(self):
         with tempfile.TemporaryDirectory() as temp:
             with stages.OfficeStages(temp) as journal:

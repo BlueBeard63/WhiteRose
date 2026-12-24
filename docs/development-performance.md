@@ -600,7 +600,11 @@ tail-latency, power or eight-hour-stability claim.
   events or raise caps to relabel them as successful full-session traces.
 - **Office attribution:** see [the retention diagnostic](daily-use-benchmark.md#bounded-office-retention-pilot).
   Anonymous retained growth and the older generic failure remain unresolved.
-  Short successful diagnostics do not establish that either is fixed.
+  Short successful diagnostics do not establish that either is fixed. An
+  experimental startup-only glibc snapshot probe passes native protocol tests,
+  but its Office attempt stopped at the peer-identity guard before any action
+  or snapshot. Office integration is unqualified; do not bypass that guard,
+  accept another peer or automatically replay the failed attempt.
 - **Physical display:** requires an explicitly scheduled, separate throwaway
   DRM test login with work saved and an agreed exit/restore plan. Enable the
   existing frame-stat option at startup, not by restarting the person's running

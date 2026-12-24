@@ -425,6 +425,79 @@ the earlier generic application failure or establish a leak fix/long-run pass.
 Successful short diagnostics are not permission to restart a failed study or
 extend it to overnight operation.
 
+### Optional glibc allocator snapshots
+
+**Experimental; Office integration is not qualified.** The first tested
+Office launch stopped at the startup peer-identity check, before any document
+action or allocator snapshot; its failure and verified cleanup remain saved.
+The generated profile records a native restart-in-progress state. Do not
+weaken peer checks, skip stale connections, recycle the app or replay that
+study to work around this. Allocator attribution remains unresolved.
+
+For a separately approved startup-protocol investigation, the checkout-local
+probe can be explicitly built and a short diagnostic previewed/run:
+
+```sh
+scripts/bench-day prepare-office-allocator
+scripts/bench-day plan --workload office-retention --office-allocator --iterations 20 --max-minutes 5
+scripts/bench-day run --workload office-retention --office-allocator --iterations 20 --max-minutes 5
+```
+
+This requires Linux/glibc, an existing C compiler/headers and native
+`soffice.bin`. Preparation uses `dev-job`, downloads nothing and installs
+nothing. Runs never build the probe implicitly, and reject changed source or
+binary hashes. The option is **off by default**, unavailable to daily-mix or
+overnight workloads, and does not relax any ordinary health/resource/time
+guard. Existing `LD_PRELOAD`, `LD_AUDIT`, `MALLOC_*` or `GLIBC_TUNABLES` settings
+are rejected, not removed or replaced.
+
+The library is loaded only for the new private Office launch. It activates
+only in the selected executable, clears its diagnostic environment there
+before descendants launch, and uses one observer thread and a private Unix
+connection. Both peers verify credentials; the controller also checks the
+owned Office PID and executable. There is no TCP listener, allocation
+interposition, stack tracing, running-process injection, forced GC,
+`malloc_trim`, `mallopt`, or extra UNO action.
+
+Exactly four ordered `malloc_info(3)` snapshots follow the existing
+cold/warm/repeated/recovered process-memory checkpoints. Each request has a
+two-second parent deadline and a 64 KiB XML limit; header/schema/node limits
+also fail closed. An opted-in diagnostic failure stops the run, retains a
+bounded error witness and never retries or falls back to an ordinary run.
+
+`results.json` and `summary.json` expose `office_allocator`: verified peer,
+source/binary/compiler provenance, monotonic request/collection/receipt
+intervals, checkpoint counters and recovered-minus-warm deltas. The four
+`allocator-*.xml` files remain local, created exclusively rather than replacing
+evidence; hashes and parsed numeric counters enter the ordinary allowlisted
+bundle, not raw XML. The observer adds a thread, stream and fixed buffer, so
+keep these runs separate from ordinary memory/performance measurements.
+
+Interpret the fields narrowly:
+
+- `arena_system_bytes`: virtual bytes obtained for glibc arenas.
+- `arena_reported_free_bytes`: top-level reported free-bin sizes, not a
+  resident/reclaimable-page total; per-arena totals are not added again.
+- `arena_not_reported_free_bytes`: the difference, **not live-object bytes**.
+  It includes allocator metadata, thread caches and application-held caches.
+- `malloc_mmap_bytes`: glibc's separately mapped allocation total, not all
+  anonymous mappings.
+
+`arena_rest_free_bytes` and `arena_fastbin_free_bytes` retain the separate
+categories. glibc 2.43 removed fastbins; an absent fastbin category stays null,
+not a fabricated zero. Free-bin reporting does not expose thread caches.
+Arenas are traversed sequentially rather than atomically, and these virtual
+server-only bytes cannot be subtracted from process-tree PSS to calculate
+leak size or reclaimable residency. Object/stack attribution still needs
+separately approved tooling.
+
+After preparation, the explicit native protocol tests use fresh owned Python
+children, not Office or personal documents:
+
+```sh
+WHITEROSE_TEST_OFFICE_ALLOCATOR=1 make shell-check
+```
+
 ## Daily-mix measurement protocol 2
 
 Protocol 2 explicitly pauses the owned video before browsing/Office work and

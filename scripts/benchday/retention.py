@@ -24,6 +24,7 @@ def configure(settings, args):
             "recovery_seconds": recovery, "action_gap_seconds": .5, "phase_count": 4,
             "max_seconds": maximum, "estimated_seconds": estimated, "keep_awake": False,
             "video": None, "clip_label": None, "network": "No browser or remote data; private local UNO pipe only.",
+            "office_allocator": bool(getattr(args, "office_allocator", False)),
             "activities": ["One private visible Writer instance; fixed generated document, edit, save, verified close",
                            "Cold baseline, fixed warm-up, bounded repetitions, idle recovery; no app recycling"],
             "interpretation": "Descriptive retained-memory growth after warm-up, not a leak verdict or job-capacity score."}
@@ -85,6 +86,8 @@ def run(root, settings, report, health, office, pause, log):
     def checkpoint(name):
         health.context = {"activity": "retention_" + name, "budget": 0}
         checkpoints[name] = health.checkpoint_memory()
+        if settings.get("office_allocator"):
+            office.allocator.snapshot(name)
 
     def observe():
         path = root / "memory.jsonl"

@@ -25,7 +25,7 @@ from .health import Health, MEMORY_FULL_LIMIT_PERCENT, MEMORY_FULL_SUSTAIN_SECON
 from .memory import INTERVAL_SECONDS, JOURNAL_MAX_BYTES
 from .statistics import describe, quality, summarize
 from .tools import browser_tools, browser_provenance, prepare
-from . import retention, watchdog
+from . import allocator, retention, watchdog
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bench-day"
@@ -68,6 +68,8 @@ def plan(args, spec):
     retaining = getattr(args, "workload", "daily-mix") == "office-retention"
     if not retaining and getattr(args, "iterations", None) is not None:
         raise ValueError("--iterations is only for --workload office-retention")
+    if not retaining and getattr(args, "office_allocator", False):
+        raise ValueError("--office-allocator is only for --workload office-retention")
     budgets = [int(n) for n in args.budgets.split(",")]
     ceiling = min(4, max(1, spec["logical_cpus"] // 4))
     if budgets != sorted(set(budgets)) or any(n < 1 or n > ceiling for n in budgets):
@@ -396,6 +398,8 @@ def save_report(root, report, settings):
         summarize(report["pairs"], settings["budgets"], None if night else settings["batches"],
                   minimum=settings.get("minimum_pairs_per_budget", 3))
     )
+    if settings.get("office_allocator"):
+        report["analysis"]["office_allocator"] = report.get("office_allocator")
     if night:
         report["analysis"]["mode"] = "overnight bounded soak, not a search for a higher budget"
     atomic_json(root / "results.json", report)
@@ -543,7 +547,7 @@ def inside(root):
     report = {"schema": 1, "complete": False, "phases": [], "pairs": [], "plan": settings,
               "metrics_note": "WebDriver scroll includes command dispatch and two animation frames, not hardware flip "
                               "or physical input-to-photon latency. Wayland sync is an event-loop response proxy."}
-    browser = office = pages = None
+    browser = office = pages = probe = None
     health = Health(root, lambda reason: os.kill(os.getpid(), signal.SIGTERM), settings["max_seconds"])
     health.heartbeat = watchdog.Heartbeat(root)
     log_file = (root / "progress.log").open("a", buffering=1)
@@ -564,7 +568,10 @@ def inside(root):
         atomic_json(root / "session.json", {"office_pipe": pipe})
         if settings.get("mode") == "retention":
             log("Starting one private Office instance for warm/repeat/recover measurements; no browser or job")
-            office = Office(root, SCRIPT, pipe)
+            if settings.get("office_allocator"):
+                probe = allocator.Probe(root)
+                report["office_allocator"] = probe.report
+            office = Office(root, SCRIPT, pipe, allocator=probe)
             office_details(root, report, health, office)
             retention.run(root, settings, report, health, office, pause, log)
         else:
@@ -659,7 +666,7 @@ def inside(root):
         # Save partial evidence before cleanup; a hung app must not hide it.
         save_report(root, report, settings)
         stop_owned_scopes(root)
-        for client in (browser, office, pages):
+        for client in (probe, browser, office, pages):
             if client is not None:
                 try:
                     client.close()
@@ -681,6 +688,7 @@ def main(argv=None):
                                  help="explicitly prepare checkout-local Mozilla tools; no system install")
     preparation.add_argument("--build-driver", action="store_true",
                              help="explicitly build the published driver source with Cargo.lock instead of a binary release")
+    sub.add_parser("prepare-office-allocator", help="explicitly build the optional local glibc snapshot probe")
     for name in ("plan", "run", "overnight"):
         command = sub.add_parser(name)
         command.add_argument("--budgets", default="1,2", help="ascending worker budgets; up to four, never unrestricted")
@@ -692,6 +700,8 @@ def main(argv=None):
         command.add_argument("--workload", choices=("daily-mix", "office-retention"), default="daily-mix",
                              help="paired daily-use work, or a short Office-only warm/repeat/recover diagnostic")
         command.add_argument("--iterations", type=int, help="Office retention repetitions, 1..100 (default 50)")
+        command.add_argument("--office-allocator", action="store_true",
+                             help="opt-in startup glibc snapshots for office-retention only; diagnostic, not timing")
         command.add_argument("--smoke", action="store_true", help="short wiring check, not a capacity estimate")
         command.add_argument("--output")
         command.add_argument("--clip", help="reuse a selected local MP4 fixture (at most 64 MiB), avoiding re-encoding")
@@ -714,6 +724,12 @@ def main(argv=None):
             modes.add_argument("--serve", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.action == "prepare-office-allocator":
+            if not os.environ.get("WHITEROSE_DEV_JOB_ACTIVE"):
+                return subprocess.call([str(ROOT / "scripts/dev-job"), "--", sys.executable, "-B", str(SCRIPT),
+                                        "prepare-office-allocator"], cwd=ROOT)
+            print(json.dumps(allocator.build(), indent=2))
+            return 0
         if args.action == "prepare-tools":
             if not os.environ.get("WHITEROSE_DEV_JOB_ACTIVE"):
                 return subprocess.call(
@@ -765,6 +781,8 @@ def main(argv=None):
                 raise ValueError(f"Missing dependency: {tool}. No packages were installed.")
         if not importlib.util.find_spec("uno") or not manager_available():
             raise ValueError("Python UNO and a working systemd user manager are required; no unbounded fallback")
+        if settings.get("office_allocator"):
+            allocator.selected()  # Fail before creating a run; never build/download implicitly.
         source = None
         if args.clip:
             source = Path(args.clip).resolve(strict=True)
