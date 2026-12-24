@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"whiterose/daemon/internal/migrate"
 	"whiterose/daemon/internal/netconf"
 	"whiterose/daemon/internal/power"
+	"whiterose/daemon/internal/profiling"
 	"whiterose/daemon/internal/rfkill"
 	"whiterose/daemon/internal/server"
 	"whiterose/daemon/internal/session"
@@ -94,12 +96,44 @@ func localSources(st *store.Store, d calendar.Dirs) []calendar.Source {
 // cmdServe runs the daemon: the settings database and its socket, the
 // system state (brightness, radios), calendar and weather refreshes, and
 // logind's lock requests. One per session.
-func cmdServe(_ []string, stdout, stderr io.Writer) int {
+func cmdServe(args []string, stdout, stderr io.Writer) int {
+	profileConfig, err := serveProfileConfig(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(stderr, "whiterosed:", err)
+		return 2
+	}
 	sock := daemonSocket()
 	if c, err := net.Dial("unix", sock); err == nil {
 		c.Close()
 		fmt.Fprintln(stderr, "whiterosed: already running at", sock)
+		if profileConfig.Kind != "" {
+			fmt.Fprintln(stderr, "whiterosed: no capture started; profiling requires a separate test daemon")
+			return 1
+		}
 		return 0
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stopSignals()
+	capture, err := profiling.Start(ctx, profileConfig)
+	if err != nil {
+		fmt.Fprintln(stderr, "whiterosed: profiling:", err)
+		return 1
+	}
+	if capture != nil {
+		reported := make(chan struct{})
+		defer func() {
+			capture.Stop()
+			<-reported
+		}()
+		fmt.Fprintln(stderr, "whiterosed: private diagnostic capture enabled; not a normal performance baseline")
+		go func() {
+			defer close(reported)
+			result := capture.Wait()
+			fmt.Fprintf(stderr, "whiterosed: %s capture %s (%s)\n", result.Kind, result.State, result.Reason)
+		}()
 	}
 	_ = os.Remove(sock) // a stale socket from a crash
 
@@ -546,10 +580,8 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
-		<-sigs
+		<-ctx.Done()
 		ln.Close()
 	}()
 	fmt.Fprintln(stdout, "whiterosed: serving", sock)

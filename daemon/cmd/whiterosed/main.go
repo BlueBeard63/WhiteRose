@@ -2,6 +2,7 @@
 //
 //	whiterosed serve          the daemon: settings database, system state,
 //	                          calendars, weather (the compositor starts it)
+//	                          optional --profile cpu|heap|trace --profile-output NEW_DIR
 //	whiterosed settings list | get KEY | set KEY JSON | reset KEY
 //	whiterosed calendar list | add NAME URL|FILE [#COLOUR] | remove N | events FROM TO
 //	whiterosed monitors       list connected monitors and their stable IDs
@@ -91,6 +92,7 @@ commands:
   monitors       list connected monitors and their stable IDs
   check-config   validate a displays.toml file
   serve          run the daemon (settings database, system state, calendars, weather)
+                 --help: opt-in private startup CPU/heap/runtime-trace diagnostics
   portal         the desktop portal's file chooser (Files as every app's Open / Save)
   settings       list | get KEY | set KEY JSON | reset KEY
   brightness     set <percent>: change the screen backlight (through logind)

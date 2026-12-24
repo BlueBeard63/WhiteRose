@@ -197,6 +197,62 @@ benchmark, not a hardware-independent timing gate in CI.
 The report includes the selected clip path, workload command and inherited
 worker flags; review those before sharing it. Reports are never uploaded.
 
+## Private daemon profiling
+
+`whiterosed serve` leaves profiling **off by default**. Explicit startup flags
+enable one bounded CPU, heap, or runtime-trace capture; there is no HTTP debug
+listener, live-attach endpoint, environment switch, or automatic upload.
+
+Use a **separate test session** with its own HOME, XDG directories, session bus
+and daemon socket, as the isolated UI harness does. Changing only the socket
+does not isolate settings or accounts. Do not restart the installed desktop to
+enable profiling. If a daemon already owns the selected socket, a profiling
+request fails without attaching to it or creating output.
+
+Within that prepared test session, using the checkout's built daemon:
+
+```sh
+# New private parent; reuse it later only if it still meets the permission rules.
+mkdir -m 700 build/profile-captures
+build/whiterosed serve --profile cpu --profile-duration 10s \
+  --profile-output "$PWD/build/profile-captures/cpu-01"
+```
+
+`--profile` accepts `cpu`, `heap`, or `trace`. Duration defaults to ten seconds
+and must be 1–30 seconds. Recording includes daemon startup. The timer requests
+profiling stop automatically; the daemon continues running afterward. Buffer
+draining, snapshot generation, and filesystem I/O can add time. SIGINT/SIGTERM
+or daemon exit stops an unfinished capture and marks it incomplete.
+
+The output directory must not already exist, even as a symlink. Its existing
+parent must belong to the current user and not be group/world writable. New
+directories are owner-only (`0700`), files are owner-only (`0600`), and pre-existing
+output paths are never reused, overwritten or chmodded.
+
+| Kind | Files | Meaning |
+| --- | --- | --- |
+| `cpu` | `cpu.pprof` | Sampled on-CPU Go stacks, not blocking or optical latency |
+| `heap` | `heap-start.pprof`, `heap-end.pprof` | Beginning/end sampled Go allocation profiles, not whole-process PSS |
+| `trace` | `runtime.trace` | Go scheduling/GC/runtime events, not GPU or KMS completion |
+
+No GC is forced and `runtime.MemProfileRate` is unchanged. Heap data can reflect
+the most recent completed GC rather than all frees at the instant of capture.
+It does not attribute Firefox/LibreOffice memory or establish that Office's
+retained-memory growth is fixed.
+
+Each data file is capped at 32 MiB; a cap or I/O failure stops the diagnostic
+and preserves partial evidence. `capture.json` starts incomplete and is
+atomically finalized with state, fixed error codes, sampling configuration and
+artifact sizes. Metadata is capped at 16 KiB. `elapsed_ns` uses Go's monotonic
+clock and includes setup/flush work; UTC stamps are not cross-process clock
+correlation. A process/kernel failure can leave the initial incomplete manifest.
+
+Profile and trace contents may expose source paths, labels or other private
+details even though metadata excludes settings, environment and command lines.
+They are not added to benchmark result bundles. Keep them local unless reviewed
+and explicitly selected for sharing. Diagnostic runs are not normal performance
+baselines; repeat final measurements with profiling off.
+
 ## Validation
 
 For a longer unattended mix of Firefox, generated LibreOffice documents, local
