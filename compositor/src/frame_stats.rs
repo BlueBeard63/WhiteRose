@@ -215,8 +215,11 @@ impl Frames {
         let mut report = self.report.clone();
         report.output = output.to_owned();
         report.sampled_at_us = at.as_micros() as u64;
-        report.pending_lateness_ms_per_s = (report.deadline_observed_us > 0)
-            .then(|| report.deadline_lateness.total_us as f64 * 1000.0 / report.deadline_observed_us as f64);
+        report.pending_lateness_ms_per_s = if report.deadline_observed_us > 0 {
+            Some(report.deadline_lateness.total_us as f64 * 1000.0 / report.deadline_observed_us as f64)
+        } else {
+            None
+        };
         report
     }
 
@@ -371,6 +374,15 @@ mod tests {
         assert_eq!(next.deadline_observed_us, 60_000);
         assert_eq!(next.deadline_lateness.count, 2);
         assert_eq!(next.deadline_lateness.total_us, first.deadline_lateness.total_us);
+    }
+
+    #[test]
+    fn unobserved_deadline_ratio_serializes_as_unavailable() {
+        let f = Frames::new(ms(0));
+        let report = f.snapshot("DP-1", ms(1));
+        assert_eq!(report.deadline_observed_us, 0);
+        assert_eq!(report.pending_lateness_ms_per_s, None);
+        assert_eq!(serde_json::to_value(report).unwrap()["pending_lateness_ms_per_s"], serde_json::Value::Null);
     }
 
     #[test]
