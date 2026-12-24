@@ -527,6 +527,16 @@ def office_details(root, report, health, office):
     ).strip()
 
 
+def observe_office_failure(health, office):
+    if office is None or not office.last_failure:
+        return
+    try:
+        # Later read-only observation, not the instant of the UNO exception.
+        office.last_failure["memory_observation"] = health.checkpoint_memory()
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        office.last_failure["memory_observation_error"] = type(exc).__name__
+
+
 def inside(root):
     root = Path(root).resolve()
     settings = json.loads((root / "plan.json").read_text())
@@ -625,6 +635,7 @@ def inside(root):
     except (Exception, KeyboardInterrupt) as exc:
         report["stop_reason"] = health.reason or str(exc) or "Stopped by user"
         log("Stopped: " + report["stop_reason"])
+        observe_office_failure(health, office)
     finally:
         cleanup_errors = []
         try:

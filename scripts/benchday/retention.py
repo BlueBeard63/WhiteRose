@@ -33,22 +33,46 @@ def _office(row, field):
     if not row or not row.get("foreground"):
         return None
     processes = row["foreground"].get("processes", {})
-    if (processes.get("truncated") or processes.get("unreadable") or processes.get("skipped")
+    if (processes.get("truncated") or processes.get("unreadable") or processes.get("skipped") or processes.get("vanished")
             or processes.get("identity_changed") or processes.get("errors")):
         return None
-    return processes.get("roles", {}).get("office", {}).get(field)
+    value = processes.get("roles", {}).get("office", {}).get(field)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _event_change(warm, recovered, key):
+    def counter(row):
+        group = (row or {}).get("foreground") or {}
+        value = (group.get("events") or {}).get(key)
+        return value if not group.get("errors") and type(value) is int and value >= 0 else None
+    before, after = counter(warm), counter(recovered)
+    return after - before if before is not None and after is not None and after >= before else None
 
 
 def summarize(checkpoints, rows):
     values = {name: _office(row, "pss_bytes") for name, row in checkpoints.items()}
     samples = [value for row in rows if (value := _office(row, "pss_bytes")) is not None]
     warm, final = values.get("warm"), values.get("recovered")
+    fields = ("pss_bytes", "pss_anon_bytes", "pss_file_bytes", "pss_shmem_bytes", "private_bytes",
+              "processes", "open_fds", "threads")
+    breakdown = {name: {field: _office(row, field) for field in fields} for name, row in checkpoints.items()}
+    deltas = {}
+    for field in fields:
+        before, after = (_office(checkpoints.get(name), field) for name in ("warm", "recovered"))
+        deltas[field] = after - before if before is not None and after is not None else None
     return {"office_pss_bytes": values, "sampled_office_peak_pss_bytes": max(samples) if samples else None,
-            "retained_growth_from_warm_bytes": final - warm if final is not None and warm is not None else None,
+             "retained_growth_from_warm_bytes": final - warm if final is not None and warm is not None else None,
+             "office_memory_checkpoints": breakdown, "office_recovered_minus_warm": deltas,
+             "scope_events_warm_to_recovered": {
+                 key: _event_change(checkpoints.get("warm"), checkpoints.get("recovered"), key)
+                 for key in ("high", "max", "oom", "oom_kill", "oom_group_kill")},
             "recovered_open_fds": _office(checkpoints.get("recovered"), "open_fds"),
             "recovered_threads": _office(checkpoints.get("recovered"), "threads"),
             "note": "PSS is sampled, missing/partial data is unavailable, not zero. A plateau is not proof of no leak. "
-                    "Recovery is measured with the same Office instance still alive, not after restarting it."}
+                     "Recovery is measured with the same Office instance still alive, not after restarting it. "
+                     "PSS components are a breakdown, not extra memory above total PSS; private bytes overlap these views. "
+                     "Anonymous growth does not distinguish live objects, allocator retention or caches. "
+                     "Scope event deltas cover the sampled warm-to-recovery window, not an attributed cause."}
 
 
 def run(root, settings, report, health, office, pause, log):

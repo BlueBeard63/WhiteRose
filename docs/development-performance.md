@@ -424,7 +424,8 @@ requests stop at a 30-second session deadline; producer observers also have a
 time. `capture.json` starts incomplete and contains the schema-2 session result,
 binary/source fingerprints, boot/time-namespace identity, and action records.
 Source fingerprints include the launcher view, command configuration and shared
-search/parser library, so launcher changes are identifiable in new captures.
+search/parser library, plus the island and panel shape, so relevant view changes
+are identifiable in new captures.
 Fingerprinting warms file caches: this is not a cold-start benchmark.
 
 Completion requires all actions and ordered markers, advancing clock readout,
@@ -458,10 +459,10 @@ This is not a general cache exemption or an application-policy change. It
 neither disables shader caching nor changes the renderer. Different cache
 layouts or increased usage can still stop capture.
 
-One short nested QSG capture passed on the tested Intel OpenGL/Mesa host with
-this allowance. Earlier guard failures remain incomplete and preserved.
-Headless results are separate. Neither this smoke nor the allowance qualifies
-physical presentation, sustained performance, or combined nested/QML profiling.
+Short nested QSG and combined QML-profiler captures passed on the tested Intel
+OpenGL/Mesa host with this allowance. Earlier guard failures remain incomplete
+and preserved. Headless results are separate. These checks do not qualify
+physical presentation or sustained performance.
 
 ### Startup-only QML profiling
 
@@ -530,12 +531,21 @@ split array in place instead of calling a filter function for every command
 and allocating a second array. The inventory, initial scan, refresh policy and
 search behavior are unchanged. One post-change headless `javascript` capture
 completed the same launcher-only window with 7,924 events under the unchanged
-8,192-event cap. This has little headroom: other inventories/frame counts can
-still stop collection. Fewer function-boundary events are not a measured
-runtime speedup, and this does not qualify full-session JavaScript tracing.
+8,192-event cap. Unloaded island views now also defer their centering binding
+until active, while selected and fading-out views retain their positioning and
+existing lifetime. A subsequent headless JavaScript capture completed at 6,750
+events with the same recording window/features/caps. Other inventories/frame
+counts can still stop collection. Fewer function-boundary events are not a
+measured runtime speedup, and this does not qualify full-session JavaScript tracing.
 
-Combined nested/profiler capture has not been validated; its extra Unix socket
-still counts toward the unchanged auxiliary entry guard.
+Combined nested Intel/OpenGL captures also completed with the unchanged guards:
+one `bindings` capture (2,166 events), then a post-centering-change `javascript`
+capture (6,530 events). Each verified all ten ordinary actions, profiler
+completion, private peer/services, no owned TCP listeners at pre/post checks,
+and termination of all five owned groups. These are separate short collection
+checks, not paired performance samples. The sampled auxiliary peak remained
+127/128 entries; the profiler's Unix socket still counts. A pass here is not
+permission to increase limits when another host or workload stops.
 
 Optional compiled-helper lifecycle/default-off checks (not live shell tracing):
 
@@ -582,6 +592,34 @@ CPU preparation, GPU completion, KMS presentation and optical change remain
 distinct. Frame gaps during idle are not automatically missed deadlines.
 These captures set no hardware performance gate and justify no speedup,
 tail-latency, power or eight-hour-stability claim.
+
+### Remaining qualification gates
+
+- **Full-session JavaScript:** the supported profile window remains launcher
+  actions 3–4. Earlier broader failures stay incomplete; do not rotate/drop
+  events or raise caps to relabel them as successful full-session traces.
+- **Office attribution:** see [the retention diagnostic](daily-use-benchmark.md#bounded-office-retention-pilot).
+  Anonymous retained growth and the older generic failure remain unresolved.
+  Short successful diagnostics do not establish that either is fixed.
+- **Physical display:** requires an explicitly scheduled, separate throwaway
+  DRM test login with work saved and an agreed exit/restore plan. Enable the
+  existing frame-stat option at startup, not by restarting the person's running
+  desktop. Record source/binary versions, connector, mode, scale and refresh;
+  test fixed refresh and VRR separately. Verify valid monotonic hardware flips,
+  epochs, missing timestamps and histogram overflow before interpreting results.
+  Use controlled static/animation/native/XWayland cases; idle gaps are not
+  automatically missed frames. Nested captures cannot satisfy this gate.
+- **Sustained stability/power:** requires separate approval, declared duration,
+  matched cache/power/thermal conditions and an unattended-safety review. Retain
+  failed/censored runs, application identity and recovery data. Do not start an
+  overnight study to compensate for unresolved short-run failures, force an
+  unlocked desktop, tune kernel/power policy, or infer comparative power savings
+  from diagnostic event counts.
+
+GammaRay remains optional and absent on the tested host. Allocation-attribution
+tools such as heaptrack/Valgrind are also absent; no package was installed, and
+no running application was debugger-attached to work around that limitation.
+These operational/tooling gates are not ordinary CI test failures.
 
 ## Validation
 

@@ -21,13 +21,31 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def observed_exit(child):
+    """Read an owned child's exit status without releasing its PID/group ID."""
+    if child is None:
+        return None
+    if child.returncode is not None:
+        return child.returncode
+    status = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    if status is None:
+        return None
+    return -status.si_status if status.si_code in (os.CLD_KILLED, os.CLD_DUMPED) else status.si_status
+
+
 def stop_group(child):
     if child is None:
         return
+    if child.returncode is not None:
+        # Never signal a potentially recycled group after a caller reaped it.
+        raise RuntimeError("Owned process leader was reaped before group cleanup")
+    observed_exit(child)  # WNOWAIT also verifies this is still our child before signalling.
     with contextlib.suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGTERM)
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        child.wait(timeout=3)
+    deadline = time.monotonic() + 3
+    while observed_exit(child) is None and time.monotonic() < deadline:
+        time.sleep(.01)
+    # Keep the leader reserved through BOTH signals, including an early exit.
     with contextlib.suppress(ProcessLookupError):
         os.killpg(child.pid, signal.SIGKILL)
     child.wait(timeout=5)
@@ -56,7 +74,7 @@ class Browser:
                     self.call("GET", "/status", session=False)
                     break
                 except (OSError, RuntimeError):
-                    if time.monotonic() >= deadline or self.child.poll() is not None:
+                    if time.monotonic() >= deadline or observed_exit(self.child) is not None:
                         raise RuntimeError("geckodriver did not start; see the local driver log")
                     time.sleep(.2)
             value = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
@@ -360,21 +378,34 @@ class Office:
 
     def action(self, ping=False):
         began = time.monotonic()
-        self.helper.stdin.write(json.dumps({"command": "ping" if ping else "action"}).encode() + b"\n")
-        self.helper.stdin.flush()
+        try:
+            self.helper.stdin.write(json.dumps({"command": "ping" if ping else "action"}).encode() + b"\n")
+            self.helper.stdin.flush()
+        except (OSError, ValueError) as exc:
+            self.failure("helper_write_failed", type(exc).__name__)
         deadline = time.monotonic() + 25
         while b"\n" not in self.reply:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([self.helper.stdout], [], [], remaining)[0]:
+            try:
+                ready = remaining > 0 and select.select([self.helper.stdout], [], [], remaining)[0]
+            except (OSError, ValueError) as exc:
+                self.failure("helper_read_failed", type(exc).__name__)
+            if not ready:
                 self.failure("helper_timeout")
-            data = os.read(self.helper.stdout.fileno(), 4096)
+            try:
+                data = os.read(self.helper.stdout.fileno(), 4096)
+            except (OSError, ValueError) as exc:
+                self.failure("helper_read_failed", type(exc).__name__)
             if not data:
                 self.failure("helper_eof")
             self.reply += data
             if len(self.reply) > 65536:
-                raise RuntimeError("Office helper reply exceeded its limit")
+                self.failure("helper_reply_limit")
         line, self.reply = self.reply.split(b"\n", 1)
-        value = json.loads(line)
+        try:
+            value = json.loads(line)
+        except (ValueError, UnicodeDecodeError) as exc:
+            self.failure("helper_invalid_json", type(exc).__name__)
         if not isinstance(value, dict) or "error" in value:
             self.failure(value.get("code", "helper_bad_reply") if isinstance(value, dict) else "helper_bad_reply",
                          value.get("error") if isinstance(value, dict) else None,
@@ -385,8 +416,9 @@ class Office:
 
     def failure(self, code, error_type=None, detail=None):
         self.last_failure = {"code": code, "error_type": error_type,
-                             "launcher_exit_code": self.child.poll() if self.child is not None else None,
-                             "helper_exit_code": self.helper.poll() if self.helper is not None else None}
+                             "observed_at": time.monotonic(),
+                             "launcher_exit_code": observed_exit(self.child),
+                             "helper_exit_code": observed_exit(self.helper)}
         if detail is not None:
             self.last_failure.update({key: detail.get(key) for key in ("stage", "action", "cleanup_error_type")})
         raise RuntimeError(f"The isolated LibreOffice action failed ({code}; {error_type or 'no exception type'}); "
@@ -397,7 +429,7 @@ class Office:
         for name in ("helper", "child"):
             try:
                 stop_group(getattr(self, name, None))
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 errors.append(type(exc).__name__)
             finally:
                 child = getattr(self, name, None)

@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -123,10 +125,86 @@ class OfficeClientTests(unittest.TestCase):
         observer.helper = SimpleNamespace(stdin=io.BytesIO(), stdout=Mock())
         observer.child = None
         observer.helper.poll = Mock(return_value=None)
-        with patch.object(clients.select, "select", return_value=([], [], [])):
+        with patch.object(clients.select, "select", return_value=([], [], [])), \
+                patch.object(clients, "observed_exit", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "helper_timeout"):
                 observer.action()
         self.assertEqual(observer.last_failure["code"], "helper_timeout")
+
+    def test_write_failure_keeps_exit_evidence_without_document_or_path_text(self):
+        observer = clients.Office.__new__(clients.Office)
+        observer.reply = b""
+        observer.child = None
+        stream = Mock()
+        stream.write.side_effect = BrokenPipeError("PRIVATE path or document")
+        observer.helper = SimpleNamespace(stdin=stream, returncode=2)
+        with self.assertRaisesRegex(RuntimeError, "helper_write_failed"):
+            observer.action()
+        self.assertEqual(observer.last_failure["helper_exit_code"], 2)
+        self.assertEqual(observer.last_failure["error_type"], "BrokenPipeError")
+        self.assertGreater(observer.last_failure["observed_at"], 0)
+        self.assertNotIn("PRIVATE", json.dumps(observer.last_failure))
+
+    def test_bad_json_and_oversized_replies_also_preserve_failure_evidence(self):
+        for reply, code in ((b"PRIVATE not-json\n", "helper_invalid_json"),
+                            (b"x" * 65536, "helper_reply_limit")):
+            with self.subTest(code=code):
+                observer = clients.Office.__new__(clients.Office)
+                observer.reply = reply
+                observer.child = None
+                observer.helper = SimpleNamespace(stdin=io.BytesIO(), stdout=Mock(), returncode=2)
+                with patch.object(clients.select, "select", return_value=([object()], [], [])), \
+                        patch.object(clients.os, "read", return_value=b"x"), \
+                        self.assertRaisesRegex(RuntimeError, code):
+                    observer.action()
+                self.assertEqual(observer.last_failure["code"], code)
+                self.assertEqual(observer.last_failure["helper_exit_code"], 2)
+                self.assertNotIn("PRIVATE", json.dumps(observer.last_failure))
+
+    def test_read_error_is_not_misreported_as_a_uno_exception(self):
+        observer = clients.Office.__new__(clients.Office)
+        observer.reply = b""
+        observer.child = None
+        observer.helper = SimpleNamespace(stdin=io.BytesIO(), stdout=Mock(), returncode=2)
+        with patch.object(clients.select, "select", side_effect=OSError("PRIVATE descriptor")), \
+                self.assertRaisesRegex(RuntimeError, "helper_read_failed"):
+            observer.action()
+        self.assertEqual(observer.last_failure["error_type"], "OSError")
+        self.assertNotIn("stage", observer.last_failure)
+        self.assertNotIn("PRIVATE", json.dumps(observer.last_failure))
+
+    def test_exit_observation_does_not_reap_the_owned_group_leader(self):
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"],
+                                 stdout=subprocess.PIPE, start_new_session=True)
+        try:
+            child.stdout.read(1)
+            deadline = time.monotonic() + 2
+            while clients.observed_exit(child) is None:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.005)
+            self.assertEqual(clients.observed_exit(child), 7)
+            self.assertIsNone(child.returncode, "PID must stay reserved until both cleanup signals finish")
+            clients.stop_group(child)
+            self.assertEqual(child.returncode, 7)
+        finally:
+            child.stdout.close()
+            child.wait(timeout=3)
+
+    def test_group_cleanup_never_signals_after_reaping_and_waits_until_after_kill(self):
+        with patch.object(clients.os, "killpg") as kill:
+            with self.assertRaisesRegex(RuntimeError, "reaped"):
+                clients.stop_group(SimpleNamespace(returncode=0, pid=123))
+            kill.assert_not_called()
+            with patch.object(clients, "observed_exit", side_effect=ChildProcessError), \
+                    self.assertRaises(ChildProcessError):
+                clients.stop_group(SimpleNamespace(returncode=None, pid=123))
+            kill.assert_not_called()
+        events = []
+        child = SimpleNamespace(returncode=None, pid=123, wait=lambda **_: events.append("wait"))
+        with patch.object(clients.os, "killpg", side_effect=lambda _pid, sig: events.append(sig)), \
+                patch.object(clients, "observed_exit", return_value=0):
+            clients.stop_group(child)
+        self.assertEqual(events, [clients.signal.SIGTERM, clients.signal.SIGKILL, "wait"])
 
     def test_cleanup_stops_helper_and_app_even_if_one_fails(self):
         observer = clients.Office.__new__(clients.Office)

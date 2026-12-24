@@ -51,10 +51,37 @@ class RetentionTests(unittest.TestCase):
         value = retention.summarize(points, [])
         self.assertIsNone(value["retained_growth_from_warm_bytes"])
         self.assertIsNone(value["sampled_office_peak_pss_bytes"])
-        for fields in ({"identity_changed": 1}, {"errors": ["cgroup.procs:PermissionError"]}):
+        for fields in ({"identity_changed": 1}, {"vanished": 1}, {"errors": ["cgroup.procs:PermissionError"]}):
             with self.subTest(fields=fields):
                 points["recovered"] = memory_row(320, **fields)
                 self.assertIsNone(retention.summarize(points, [])["retained_growth_from_warm_bytes"])
+
+    def test_breakdown_separates_anonymous_file_and_scope_events_without_a_leak_verdict(self):
+        points = {"warm": memory_row(300), "recovered": memory_row(360)}
+        for name, anon, file, high in (("warm", 200, 100, 2), ("recovered", 270, 90, 3)):
+            group = points[name]["foreground"]
+            group["processes"]["roles"]["office"].update(pss_anon_bytes=anon, pss_file_bytes=file)
+            group["events"] = {"high": high, "oom": 0, "oom_kill": 0}
+        result = retention.summarize(points, [])
+        self.assertEqual(result["office_recovered_minus_warm"]["pss_anon_bytes"], 70)
+        self.assertEqual(result["office_recovered_minus_warm"]["pss_file_bytes"], -10)
+        self.assertIsNone(result["office_recovered_minus_warm"]["private_bytes"])
+        self.assertEqual(result["scope_events_warm_to_recovered"]["high"], 1)
+        self.assertEqual(result["scope_events_warm_to_recovered"]["oom"], 0)
+        self.assertIsNone(result["scope_events_warm_to_recovered"]["max"])
+        points["recovered"]["foreground"]["events"]["high"] = 1
+        self.assertIsNone(retention.summarize(points, [])["scope_events_warm_to_recovered"]["high"])
+
+    def test_failure_observation_is_bounded_existing_telemetry_not_a_new_uno_action(self):
+        office = SimpleNamespace(last_failure={"code": "helper_eof"}, action=Mock())
+        health = SimpleNamespace(checkpoint_memory=Mock(return_value={"at": 5, "foreground": {}}))
+        runner.observe_office_failure(health, office)
+        self.assertEqual(office.last_failure["memory_observation"]["at"], 5)
+        office.action.assert_not_called()
+        health.checkpoint_memory.side_effect = OSError("PRIVATE path")
+        runner.observe_office_failure(health, office)
+        self.assertEqual(office.last_failure["memory_observation_error"], "OSError")
+        self.assertNotIn("PRIVATE", json.dumps(office.last_failure))
 
     def test_same_office_survives_warmup_repetition_and_recovery_without_a_capacity_verdict(self):
         with tempfile.TemporaryDirectory() as temp:

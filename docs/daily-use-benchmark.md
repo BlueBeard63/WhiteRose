@@ -387,11 +387,43 @@ separate; partial/unavailable samples are not zero. Input-fixture identity is
 checked before and after repetitions. Results are descriptive: no leak or
 comfortable-worker-budget verdict is generated.
 
+New summaries also expose `office_memory_checkpoints` and
+`office_recovered_minus_warm`: anonymous/file/shared PSS, private bytes,
+processes, descriptors and threads. PSS components break down total PSS;
+private bytes overlap those views and must not be added to total PSS.
+`scope_events_warm_to_recovered` reports counter differences for high/max/OOM
+events. Missing counters, resets or partial process samples—including a process
+vanishing during collection—remain unavailable, not zero. Zero sampled OOM
+deltas do not retrospectively rule out an application failure outside that
+window. Anonymous growth alone cannot distinguish live objects, allocator
+retention and caches.
+
 Office cursors are released before closing their owning models. The 8 MiB
 `office.jsonl` journal records CLOCK_MONOTONIC stages and action IDs; parent
 command intervals permit correlation with health samples. A save error keeps
 its original stage even when cleanup also fails. Full exception bodies stay
 out of the shared bundle. Failure never triggers an automatic Office restart.
+
+Broken request pipes, read errors, invalid JSON and oversized replies now retain
+`office_failure` evidence too, rather than bypassing the failure reporter.
+`observed_at` is the parent's monotonic observation time; exit statuses are
+non-reaping observations, not causes inferred from cleanup signals. A later
+bounded `memory_observation` reuses the existing read-only observer and journal
+budget; it is not the instant of the UNO exception. Observation failures keep
+their type without suppressing the original failure or app cleanup. No extra
+UNO action, forced GC, reconnect or application recycling is performed.
+
+Application/helper group leaders stay unreaped through TERM and KILL, so cleanup
+cannot signal a recycled process-group ID. Already-reaped leaders cause an
+explicit cleanup error instead of an unsafe signal; the independent supervisor
+still verifies and, when needed, stops only its owned scopes.
+
+One fixed 20-repetition diagnostic on the tested host completed with no sampled
+cap events and verified watchdog cleanup, but retained roughly 115 MiB PSS above
+its warm baseline after recovery, predominantly anonymous. This does not explain
+the earlier generic application failure or establish a leak fix/long-run pass.
+Successful short diagnostics are not permission to restart a failed study or
+extend it to overnight operation.
 
 ## Daily-mix measurement protocol 2
 

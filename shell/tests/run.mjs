@@ -260,6 +260,22 @@ test("large generated command inventories match the previous parser exactly", ()
     const text = names.join("\n");
     assert.deepEqual(Search.parseCommands(text), names.filter(c => c !== "" && !c.startsWith(".")));
 });
+test("unloaded island views ignore animated geometry while selected/fading views stay centred", () => {
+    const island = readFileSync(join(here, "..", "Island.qml"), "utf8");
+    const view = island.slice(island.indexOf("component View: Loader {"), island.indexOf("// ---- keyboard"));
+    assert.match(view, /active: selected \|\| opacity > 0/, "keep loaded until fade-out ends");
+    const expression = view.match(/^\s*x:\s*(.+)$/m)?.[1];
+    assert.ok(expression, "test the actual inline loader's position binding");
+    const position = new Function("view", `with (view) { return (${expression}); }`);
+    const unloaded = { active: false, get parent() { throw Error("inactive parent geometry read"); },
+        get width() { throw Error("inactive view geometry read"); } };
+    assert.equal(position(unloaded), 0);
+    const visible = { active: true, parent: { width: 640 }, width: 160 };
+    assert.equal(position(visible), 240);
+    visible.parent.width = 730;
+    visible.width = 190;
+    assert.equal(position(visible), 270, "active/fading geometry stays reactive");
+});
 test("scientific functions and angle modes share the calculator engine", () => {
     assert.equal(Calc.calculate("sin(30)+2^3", { angle: "deg" }).result, "8.5");
     assert.equal(Calc.calculate("asin(0.5)", { angle: "deg" }).result, "30");
