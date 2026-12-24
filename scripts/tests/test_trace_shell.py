@@ -6,8 +6,10 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -233,6 +235,213 @@ class ShellTraceTests(unittest.TestCase):
         self.assertFalse(value["gammaray_on_path"])
         self.assertEqual(value["qsg_timing"], "unverified_by_probe")
         self.assertIsNone(value["qml_profiler"])
+
+    def test_mesa_index_allowance_is_explicit_exact_and_separately_accounted(self):
+        module = load()
+        with module.isolation() as (root, _):
+            index = root / module.MESA_INDEX_PATH
+            index.parent.mkdir(parents=True)
+            with index.open("wb") as stream:
+                stream.truncate(module.MESA_INDEX_BYTES)
+            self.assertTrue(module.artifact_usage(root)[1], "default guard must not change")
+            usage, exceeded = module.artifact_usage(root, allow_mesa_index=True)
+            self.assertFalse(exceeded)
+            self.assertEqual(usage["mesa_index_bytes"], 2_097_160)
+            self.assertEqual(usage["ordinary_regular_bytes"], 0)
+            self.assertEqual(usage["regular_bytes"], 2_097_160)
+            with index.open("ab") as stream:
+                stream.write(b"x")
+            violation = {}
+            self.assertTrue(module.artifact_usage(root, violation, allow_mesa_index=True)[1])
+            self.assertEqual(violation["relative_path"], module.MESA_INDEX_PATH)
+
+    def test_mesa_allowance_does_not_expand_other_files_totals_or_counts(self):
+        module = load()
+        with module.isolation() as (root, _):
+            for name in ("other-index", "ordinary"):
+                file = root / name
+                with file.open("wb") as stream:
+                    stream.truncate(module.MAX_OUTPUT + 1)
+                self.assertTrue(module.artifact_usage(root, allow_mesa_index=True)[1])
+                file.unlink()
+            for ident in range(3):
+                with (root / str(ident)).open("wb") as stream:
+                    stream.truncate(module.MAX_OUTPUT)
+            self.assertTrue(module.artifact_usage(root, allow_mesa_index=True)[1])
+        with module.isolation() as (root, _):
+            for ident in range(65):
+                (root / str(ident)).touch()
+            self.assertTrue(module.artifact_usage(root, allow_mesa_index=True)[1])
+
+    def test_mesa_allowance_rejects_hardlinks_and_never_follows_symlinks(self):
+        module = load()
+        with module.isolation() as (root, _):
+            index = root / module.MESA_INDEX_PATH
+            index.parent.mkdir(parents=True)
+            with index.open("wb") as stream:
+                stream.truncate(module.MESA_INDEX_BYTES)
+            os.link(index, root / "alias")
+            self.assertTrue(module.artifact_usage(root, allow_mesa_index=True)[1])
+            (root / "alias").unlink()
+            index.unlink()
+            index.symlink_to("/proc/self/status")
+            usage, exceeded = module.artifact_usage(root, allow_mesa_index=True)
+            self.assertFalse(exceeded)
+            self.assertEqual(usage["mesa_index_bytes"], 0)
+
+    def test_profiler_requires_compatible_explicitly_built_helpers(self):
+        module = load()
+        with module.isolation() as (root, env):
+            with self.assertRaisesRegex(ValueError, "optional"):
+                module.profiler_preflight(root, "/trusted/qs", env, root, lambda: False)
+            directory = root / "build/shell-profiler"
+            directory.mkdir(parents=True)
+            collector = directory / "wr-qml-profile-collector"
+            collector.touch(mode=0o700)
+            (directory / "libwr-qml-profile-startup.so").touch()
+            version = b'{"qt_build":"6.10.2","qt_runtime":"6.10.2","schema":1}'
+            with patch.object(module, "capture", return_value=({"reason": "process_exit", "returncode": 0}, version)) as capture:
+                self.assertEqual(module.profiler_preflight(root, "/trusted/qs", env, root, lambda: False)[0], collector)
+                self.assertEqual(capture.call_args_list[0].args[0], ["/trusted/qs", "--private-check-compat"])
+            with patch.object(module, "capture", return_value=({"reason": "timeout", "returncode": -15}, b"")):
+                with self.assertRaisesRegex(ValueError, "compatibility"):
+                    module.profiler_preflight(root, "/trusted/qs", env, root, lambda: False)
+
+    def test_profiler_verification_requires_peer_services_events_and_completion(self):
+        module = load()
+        rows = [
+            {"kind": "connected", "peer_pid": 123, "transport": "unix", "services": module.PROFILE_SERVICES,
+             "preset": "bindings", "features": "776"},
+            {"kind": "trace_started", "time_ns": "1"},
+            {"kind": "type", "id": 0},
+            {"kind": "event", "type": 0, "time_ns": "9007199254740993"},
+            {"kind": "complete", "events": 1, "types": 1, "time_ns": "9007199254740994"},
+        ]
+
+        def data(values):
+            return ("\n".join(json.dumps(r) for r in values) + "\n").encode()
+
+        result = module.verify_profile(data(rows), 123)
+        self.assertEqual(result["events"], 1)
+        self.assertEqual(result["clock"], "Qt_internal_unaligned")
+        cases = [rows[:-1], rows[1:], [*rows, rows[-1]], rows[:3] + rows[4:]]
+        for field, value in (("peer_pid", 999), ("services", [*module.PROFILE_SERVICES, "V8Debugger"]),
+                             ("transport", "tcp"), ("features", "777"), ("preset", "javascript")):
+            cases.append([{**rows[0], field: value}, *rows[1:]])
+        cases.extend([rows[:3] + [{**rows[3], "type": 5}] + rows[4:],
+                      rows[:3] + [{**rows[3], "time_ns": 1.2}] + rows[4:],
+                      rows[:4] + [{**rows[-1], "events": 2}]])
+        for values in cases:
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, "incomplete_qml_profile"):
+                module.verify_profile(data(values), 123)
+        with self.assertRaises(ValueError):
+            module.verify_profile(b"not JSON\n", 123)
+
+    def test_profiler_state_reads_only_captured_controls_and_ignores_partial_tail(self):
+        module = load()
+        with module.isolation() as (root, _):
+            output = module.PrivateOutput(root / "capture")
+            try:
+                with output.open("qml-profiler.log") as stream:
+                    self.assertEqual(module.profiler_state(output), {})
+                    stream.write(b'{"kind":"connected","peer_pid":123}\n{"kind":"event"}\n{"kind":"comple')
+                    self.assertEqual(module.profiler_state(output)["peer_pid"], 123)
+                    stream.write(b'te"}\n')
+                    self.assertEqual(module.profiler_state(output)["kind"], "complete")
+            finally:
+                output.close()
+
+    def test_owned_tcp_listener_audit_does_not_report_other_processes(self):
+        module = load()
+        with socket.socket(socket.AF_INET) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            self.assertGreaterEqual(module.owned_tcp_listeners(os.getpid()), 1)
+        # No user sessions are attached or enumerated: only a new owned child.
+        with module.isolation() as (root, env):
+            child = module.spawn([sys.executable, "-c", "import time; time.sleep(10)"], env, root)
+            try:
+                self.assertEqual(module.owned_tcp_listeners(child.pid), 0)
+            finally:
+                module.capture([], env, root, child=child, cancelled=lambda: True)
+
+    def test_session_failure_stops_processes_before_removing_private_state(self):
+        module = load()
+        seen = []
+        roots = []
+
+        def fake_live(name, _command, _env, root, _output, **_kwargs):
+            roots.append(root)
+            process = SimpleNamespace(
+                name=name, scope="test", namespace="test", pid=os.getpid(),
+                done=SimpleNamespace(is_set=lambda: True),
+                result={"reason": "fixture_stop"},
+            )
+
+            def finish():
+                seen.append(root.exists())
+                process.result["group_gone"] = True
+                return True
+
+            process.finish = finish
+            return process
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(module, "session_scope", return_value="test"), \
+                patch.object(module, "time_namespace", return_value="test"), \
+                patch.object(module, "fingerprint", return_value={}), \
+                patch.object(module, "probe", return_value={}), \
+                patch.object(module.Path, "is_file", return_value=True), \
+                patch.object(module.os, "access", return_value=True), \
+                patch.object(module.shutil, "which", return_value="/fixture/bus"), \
+                patch.object(module, "LiveCapture", side_effect=fake_live):
+            path = Path(temp) / "capture"
+            self.assertEqual(module.session("/fixture/qs", path, "headless"), 1)
+            value = json.loads((path / "capture.json").read_text())
+            self.assertEqual(value["reason"], "bus_fixture_stop")
+            self.assertTrue(value["cleanup_verified"])
+            self.assertFalse(value["processes_expected_stop"])
+        self.assertEqual(seen, [True])
+        self.assertFalse(roots[0].exists())
+
+    @unittest.skipUnless(os.environ.get("WR_TEST_QML_PROFILE_HELPERS") == "1", "opt-in compiled helper check")
+    def test_compiled_profiler_rejects_recording_before_a_verified_connection(self):
+        module = load()
+        collector = ROOT / "build/shell-profiler/wr-qml-profile-collector"
+        self.assertTrue(collector.is_file(), "build the optional helpers explicitly")
+        with tempfile.TemporaryDirectory() as temp, module.isolation() as (root, env):
+            path = Path(temp) / "capture"
+            output = module.PrivateOutput(path)
+            try:
+                live = module.LiveCapture("worker", [str(collector), env["XDG_RUNTIME_DIR"], "bindings"],
+                                          env, root, output, control=True)
+                try:
+                    until = time.monotonic() + 2
+                    while not (Path(env["XDG_RUNTIME_DIR"]) / "qml-profile").is_socket() and not live.done.is_set():
+                        self.assertLess(time.monotonic(), until)
+                        time.sleep(0.01)
+                    live.child.stdin.write(b"\x01")
+                    live.child.stdin.flush()
+                    self.assertTrue(live.done.wait(timeout=3))
+                finally:
+                    self.assertTrue(live.finish())
+                self.assertFalse(live.result["expected_stop"])
+                self.assertEqual(live.result["returncode"], 1)
+                self.assertIn(b"WR_QML_PROFILE_FAILED start_before_connection", (path / "worker.log").read_bytes())
+            finally:
+                output.close()
+
+    @unittest.skipUnless(os.environ.get("WR_TEST_QML_PROFILE_HELPERS") == "1", "opt-in compiled helper check")
+    def test_compiled_startup_helper_is_inert_without_the_trace_opt_in(self):
+        module = load()
+        startup = ROOT / "build/shell-profiler/libwr-qml-profile-startup.so"
+        self.assertTrue(startup.is_file(), "build the optional helpers explicitly")
+        with module.isolation() as (root, env):
+            result, data = module.capture([module.executable("qs"), "--version"],
+                                          dict(env, LD_PRELOAD=str(startup)), root)
+        self.assertEqual((result["reason"], result["returncode"]), ("process_exit", 0))
+        self.assertNotIn(b"WR_QML_PROFILE", data)
+        self.assertNotIn(b"debugging is enabled", data)
 
     def test_profiler_discovery_checks_qt_tool_directory_without_starting_debugger(self):
         module = load()

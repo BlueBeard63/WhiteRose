@@ -357,8 +357,10 @@ The checked QuickShell 0.3.2 revision
 launch implementation calls Qt's TCP debug-server API without exposing a
 host/service allowlist. It is **not enabled by this tool**. Do not assume
 generic Qt debugger arguments pass through QuickShell, or that a loopback
-listener authenticates local users. QML Profiler/GammaRay capture remains
-deferred until transport and services are explicitly constrained.
+listener authenticates local users. That TCP debugging path is not used.
+The optional startup-only QML profiler below instead
+uses a private Unix socket and a positive service allowlist. GammaRay is still
+unavailable on the tested host; it is neither installed nor launched.
 
 `fixture` runs only a generated two-second scene: initially static, then a
 small animation, then quit. It uses a fresh private HOME/XDG/runtime directory,
@@ -415,8 +417,8 @@ diagnostic timers, or marker logging.
 
 Each producer (`bus`, `compositor`, `daemon`, `shell`) has a private `.log`
 and `.json`. The existing 1 MiB hard output cap, 1,024 read-record cap and
-256 KiB metadata cap apply **per producer**; the auxiliary-file guard is
-unchanged. Logs stream to disk so interruptions preserve a prefix. Collection
+256 KiB metadata cap apply **per producer**, including the optional profiler.
+Logs stream to disk so interruptions preserve a prefix. Collection
 requests stop at a 30-second session deadline; producer observers also have a
 35-second deadline. Preflight, filesystem I/O and cleanup may extend elapsed
 time. `capture.json` starts incomplete and contains the schema-2 session result,
@@ -434,11 +436,101 @@ repeat; state-changing actions never retry.
 `--backend nested` explicitly requests a new nested window, using the host
 Wayland socket only for that window. It preserves selected toolkit backend
 settings and never falls back to DRM or changes the installed compositor.
-**Nested collection is currently unqualified on the tested Mesa host:** its
-2,097,160-byte shader-cache index exceeds the unchanged 1 MiB auxiliary-file
-guard before shell capture begins. Those attempts remain incomplete. Do not
-raise the guard, disable shader caching, or present headless results as a
-passing GPU run. A suitable renderer-cache budget needs separate review.
+Without a separate opt-in, Mesa's 2,097,160-byte cache index still exceeds the
+ordinary 1 MiB auxiliary-file guard. After explicit review, this **single-file**
+allowance is available:
+
+```sh
+scripts/dev-job --scope required -- scripts/trace-shell session \
+  --backend nested --allow-mesa-cache-index \
+  --output "$PWD/build/shell-traces/nested-01"
+```
+
+Only the owned, non-hardlinked regular file
+`home/cache/mesa_shader_cache/index` can use that separate budget, capped at
+**2,097,160 bytes** (Mesa 26.2's size field and fixed key table). All other
+regular files retain the original 1 MiB/file and 2 MiB/total guards; all files
+still count toward the original 64-file/128-entry guards. Actual combined usage
+and the allowance are recorded, not subtracted from the reported disk usage.
+This is not a general cache exemption or an application-policy change. It
+neither disables shader caching nor changes the renderer. Different cache
+layouts or increased usage can still stop capture.
+
+One short nested QSG capture passed on the tested Intel OpenGL/Mesa host with
+this allowance. Earlier guard failures remain incomplete and preserved.
+Headless results are separate. Neither this smoke nor the allowance qualifies
+physical presentation, sustained performance, or combined nested/QML profiling.
+
+### Startup-only QML profiling
+
+The optional helpers require CMake, Ninja, a C++ compiler, and matching Qt development
+and private QmlDebug headers/libraries already installed. Build them explicitly;
+they are not installed, packaged, or loaded by normal sessions:
+
+```sh
+scripts/dev-job -- cmake -S scripts/shell-profiler -B build/shell-profiler \
+  -G Ninja -DCMAKE_BUILD_TYPE=Release
+scripts/dev-job -- cmake --build build/shell-profiler --parallel 2
+
+scripts/dev-job --scope required -- scripts/trace-shell session \
+  --qml-profiler bindings --output "$PWD/build/shell-traces/qml-bindings-01"
+```
+
+This adds a collector and a startup library to **only the new diagnostic
+shell**. The library is loaded at exec via `LD_PRELOAD`, not injected into a
+running application, and removes its preload/connector environment before
+QuickShell snapshots its child environment. It requires the private runtime
+directory and owned Unix socket. QuickShell's compatibility check and the
+helpers' exact build/runtime Qt versions must agree; rebuild after Qt updates.
+The installed QuickShell executable is not modified.
+
+Qt connects outward to the collector's private pathname socket; neither helper
+opens a TCP listener. Only `CanvasFrameRate` and `EngineControl` services are
+enabled—not the JavaScript debugger, inspector, preview or debug-message
+services. The collector verifies service availability, excludes known debugger
+services and checks Unix peer credentials; the controller requires the peer PID
+to equal its owned shell. Before/after checks reject TCP listeners owned by the
+new shell or collector. These checks are not a network sandbox or authentication
+against root/other processes with the same user identity.
+
+The recording window is explicitly **launcher open/close, actions 3–4**, after
+shell readiness, including the ordinary closing pause. All ten actions still
+run for the ordinary action/QSG capture. `bindings` (also the default when the
+option has no value) requests binding, signal-handler and scenegraph events.
+It does not request call-by-call JavaScript or allocation events. No allocation
+sampling rate, producer flush interval, forced-GC or normal renderer setting
+is changed. Profiling itself changes execution costs; do not use it as an
+ordinary performance baseline.
+
+`qml-profiler.log` is bounded **WhiteRose JSONL**, not a Qt Creator `.qtd` file.
+It contains source locations, event-type definitions, selected events and an
+explicit completion record. Nanoseconds/numeric event fields are decimal
+strings to preserve integer precision. Qt's internal timestamps remain
+unaligned with the parent clock, action markers and QSG text logs. Parent
+start/stop-request anchors describe control operations, not exact recording
+boundaries or presentation. Raw source paths still need privacy review.
+
+The collector additionally caps types at 1,024, events at 8,192, individual
+records and its output buffer at 16 KiB, and lifetime at 25 seconds. It batches
+observer writes without dropping selected events or changing Qt's producer
+flush interval. It shares the existing process/output/cleanup rules. Missing
+completion, unexpected services, wrong peers, early exit or a cap stop makes
+the whole session incomplete; no automatic retry occurs.
+
+A short headless `bindings` smoke passed. The explicitly broader
+`--qml-profiler javascript` preset adds function-call events; it is **not
+qualified under these caps** on the tested launcher. Both full-session and
+launcher-only diagnostic attempts hit the event bound and remain preserved,
+not relabelled as passing binding profiles. Combined nested/profiler capture
+has not been validated; its extra Unix socket still counts toward the unchanged
+auxiliary entry guard.
+
+Optional compiled-helper lifecycle/default-off checks (not live shell tracing):
+
+```sh
+scripts/dev-job -- env WR_TEST_QML_PROFILE_HELPERS=1 \
+  python3 -B -m unittest discover -s scripts/tests -p test_trace_shell.py
+```
 
 ### Clock and marker contract
 

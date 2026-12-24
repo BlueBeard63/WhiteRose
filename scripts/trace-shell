@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Probe QuickShell tracing or capture a fixed, isolated QSG/shell session.
 
-This does not attach to a shell, run arbitrary QML, or enable a QML debug server.
+This does not attach to a shell, run arbitrary QML, or open a TCP debug server.
 Run captures through scripts/dev-job. These are not performance benchmarks.
 """
 
@@ -30,6 +30,12 @@ MAX_OUTPUT = 1 << 20
 MAX_READS = 1024
 MAX_METADATA = 256 << 10
 READ_SIZE = 16 << 10
+# Mesa 26.2's multi-file cache has an 8-byte size field plus 65,536 BLAKE3 keys.
+# This is an explicit, path-specific opt-in, never a larger general file cap.
+MESA_INDEX_PATH = "home/cache/mesa_shader_cache/index"
+MESA_INDEX_BYTES = 8 + 65536 * 32
+PROFILE_SERVICES = ["CanvasFrameRate", "EngineControl"]
+PROFILE_PRESETS = {"bindings": 776, "javascript": 777}
 QSG_RULES = "qt.scenegraph.time.*=true"
 FIXTURE = """import QtQuick
 import QtQuick.Window
@@ -90,7 +96,7 @@ def time_namespace(pid="self"):
 SPAWN_LOCK = threading.Lock()
 
 
-def spawn(command, env, cwd):
+def spawn(command, env, cwd, *, control=False):
     # Avoid Python preexec_fn once stream-reader threads exist. Only this
     # controller's children inherit the temporary core soft limit and umask.
     # RLIMIT_FSIZE would also cap Qt's memory-backed JavaScript VM stack.
@@ -99,7 +105,7 @@ def spawn(command, env, cwd):
         resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
         try:
             return subprocess.Popen(
-                command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                command, cwd=cwd, env=env, stdin=subprocess.PIPE if control else subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=True, umask=0o077,
             )
@@ -144,10 +150,11 @@ def isolation():
         yield root, isolated_environment(home, runtime)
 
 
-def artifact_usage(root, violation=None):
+def artifact_usage(root, violation=None, *, allow_mesa_index=False):
     """Bound the walk as well as files/bytes; never follow auxiliary symlinks."""
     pending = [Path(root)]
-    result = {"regular_files": 0, "regular_bytes": 0, "largest_regular_file": 0, "entries": 0}
+    result = {"regular_files": 0, "regular_bytes": 0, "largest_regular_file": 0, "entries": 0,
+              "ordinary_regular_bytes": 0, "mesa_index_bytes": 0}
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
@@ -163,20 +170,25 @@ def artifact_usage(root, violation=None):
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
                 elif stat.S_ISREG(info.st_mode):
+                    relative = str(Path(entry.path).relative_to(root))
+                    mesa_index = (allow_mesa_index and relative == MESA_INDEX_PATH
+                                  and info.st_uid == os.getuid() and info.st_nlink == 1)
                     result["regular_files"] += 1
                     result["regular_bytes"] += info.st_size
                     result["largest_regular_file"] = max(result["largest_regular_file"], info.st_size)
-                    if (info.st_size > MAX_OUTPUT or result["regular_bytes"] > 2 * MAX_OUTPUT
+                    result["mesa_index_bytes" if mesa_index else "ordinary_regular_bytes"] += info.st_size
+                    file_limit = MESA_INDEX_BYTES if mesa_index else MAX_OUTPUT
+                    if (info.st_size > file_limit or result["ordinary_regular_bytes"] > 2 * MAX_OUTPUT
                             or result["regular_files"] > 64):
                         if violation is not None:
-                            violation.update({"kind": "file_size" if info.st_size > MAX_OUTPUT else "total_or_file_count",
-                                              "relative_path": str(Path(entry.path).relative_to(root)), "bytes": info.st_size})
+                            violation.update({"kind": "file_size" if info.st_size > file_limit else "total_or_file_count",
+                                              "relative_path": relative, "bytes": info.st_size})
                         return result, True
     return result, False
 
 
 def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda: False,
-            artifact_tree=None, child=None, sink=None, grace=0.05):
+            artifact_tree=None, child=None, sink=None, grace=0.05, allow_mesa_index=False):
     """Bound one owned process group, retaining its leader until cleanup.
 
     Read timestamps bracket observer reads, NOT producer execution or logging.
@@ -196,7 +208,7 @@ def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda:
         if artifact_tree is None:
             return None
         try:
-            usage, exceeded = artifact_usage(artifact_tree, violation)
+            usage, exceeded = artifact_usage(artifact_tree, violation, allow_mesa_index=allow_mesa_index)
         except OSError:
             return "artifact_scan_failed"
         for key, value in usage.items():
@@ -273,6 +285,8 @@ def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda:
             child.wait(timeout=2)
         finally:
             child.stdout.close()
+            if child.stdin is not None:
+                child.stdin.close()
     issue = sample_artifacts()
     if issue and reason == "process_exit":
         reason = issue
@@ -451,7 +465,7 @@ def session_scope():
 
 class LiveCapture:
     """One unrestarted process, with independently drained, hard-capped output."""
-    def __init__(self, name, command, env, root, output, *, artifacts=False):
+    def __init__(self, name, command, env, root, output, *, artifacts=False, allow_mesa_index=False, control=False):
         self.name, self.output = name, output
         self.stop_requested = threading.Event()
         self.done = threading.Event()
@@ -459,7 +473,7 @@ class LiveCapture:
         output.report(self.result, name + ".json")
         self.sink = output.open(name + ".log")
         try:
-            self.child = spawn(command, env, root)
+            self.child = spawn(command, env, root, control=control)
         except BaseException:
             self.sink.close()
             raise
@@ -481,6 +495,7 @@ class LiveCapture:
                     [], env, root, timeout=35, child=self.child, sink=self.sink,
                     cancelled=self.stop_requested.is_set, grace=0.5,
                     artifact_tree=root if artifacts else None,
+                    allow_mesa_index=allow_mesa_index,
                 )
             except (OSError, ValueError, subprocess.SubprocessError):
                 self.result = {"reason": "capture_failed"}
@@ -626,6 +641,107 @@ def fingerprint(path):
     return {"path": str(Path(path).resolve()), "bytes": Path(path).stat().st_size, "sha256": digest.hexdigest()}
 
 
+def profiler_preflight(repo, qs, env, root, cancelled, output=None):
+    collector = repo / "build/shell-profiler/wr-qml-profile-collector"
+    startup = collector.parent / "libwr-qml-profile-startup.so"
+    if not collector.is_file() or not os.access(collector, os.X_OK) or not startup.is_file():
+        raise ValueError("build the optional scripts/shell-profiler helpers first; see development-performance.md")
+    for name, command in (("shell", [qs, "--private-check-compat"]), ("collector", [str(collector), "--version"])):
+        result, data = capture(command, env, root, timeout=3, limit=4096, cancelled=cancelled, artifact_tree=root)
+        if output:
+            output.write("profiler-compat-" + name + ".log", data)
+            output.report(result, "profiler-compat-" + name + ".json")
+        if result["reason"] != "process_exit" or result["returncode"] != 0:
+            raise ValueError("profiler Qt compatibility preflight failed")
+    version = json.loads(data)
+    if (not isinstance(version, dict) or not version.get("qt_build")
+            or version["qt_build"] != version.get("qt_runtime") or version.get("schema") != 1):
+        raise ValueError("profiler Qt compatibility mismatch")
+    return collector, startup, version
+
+
+def profiler_state(output):
+    """Read only bounded, already captured control records; ignore a partial tail."""
+    fd = os.open("qml-profiler.log", os.O_RDONLY | os.O_CLOEXEC, dir_fd=output.fd)
+    try:
+        data = os.read(fd, MAX_OUTPUT + 1)
+        if len(data) > MAX_OUTPUT:
+            raise ValueError("profiler_output_limit")
+        state = {}
+        for line in data.split(b"\n")[:-1]:
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("invalid_profiler_record")
+            if row.get("kind") in ("connected", "trace_started", "complete"):
+                state = row
+        return state
+    finally:
+        os.close(fd)
+
+
+def owned_tcp_listeners(pid):
+    """Inspect only socket inodes belonging to our newly started process."""
+    inodes = set()
+    for entry in Path(f"/proc/{pid}/fd").iterdir():
+        try:
+            target = os.readlink(entry)
+        except FileNotFoundError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            inodes.add(target[8:-1])
+    listeners = 0
+    for family in ("tcp", "tcp6"):
+        with Path(f"/proc/{pid}/net/{family}").open() as stream:
+            next(stream)
+            for line in stream:
+                fields = line.split()
+                if len(fields) >= 10 and fields[9] in inodes and fields[3] == "0A":
+                    listeners += 1
+    return listeners
+
+
+def verify_profile(data, pid, preset="bindings"):
+    """Validate bounded JSONL before qualifying collection; do not align clocks."""
+    try:
+        if len(data) > MAX_OUTPUT:
+            raise ValueError()
+        records = [json.loads(line) for line in data.splitlines()]
+        if not records or not all(isinstance(r, dict) for r in records):
+            raise ValueError()
+        first, last = records[0], records[-1]
+        if (first.get("kind") != "connected" or first.get("peer_pid") != pid
+                or first.get("services") != PROFILE_SERVICES or first.get("transport") != "unix"
+                or first.get("features") != str(PROFILE_PRESETS[preset]) or first.get("preset") != preset
+                or last.get("kind") != "complete"
+                or not isinstance(last.get("time_ns"), str) or not last["time_ns"].isdigit()):
+            raise ValueError()
+        types, events, starts = 0, 0, 0
+        for row in records[1:-1]:
+            kind = row.get("kind")
+            if kind == "type":
+                if type(row.get("id")) is not int or row["id"] != types or not starts:
+                    raise ValueError()
+                types += 1
+            elif kind == "event":
+                if (type(row.get("type")) is not int or not 0 <= row["type"] < types
+                        or not isinstance(row.get("time_ns"), str) or not row["time_ns"].isdigit()):
+                    raise ValueError()
+                events += 1
+            elif kind == "trace_started":
+                if not isinstance(row.get("time_ns"), str) or not row["time_ns"].isdigit():
+                    raise ValueError()
+                starts += 1
+            else:
+                raise ValueError()
+        if (not starts or starts > 32 or not events or events > 8192 or types > 1024
+                or last.get("events") != events or last.get("types") != types or len(data) > MAX_OUTPUT):
+            raise ValueError()
+        return {"verified": True, "events": events, "types": types, "trace_starts": starts,
+                "clock": "Qt_internal_unaligned", "format": "whiterose-qml-profiler-jsonl-v1"}
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("invalid_or_incomplete_qml_profile") from None
+
+
 def daemon_set(path, key, value):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(2)
@@ -647,8 +763,12 @@ def daemon_set(path, key, value):
     raise ValueError("isolated daemon did not acknowledge settings")
 
 
-def session(qs, path, backend):
+def session(qs, path, backend, *, allow_mesa_index=False, qml_profiler=None):
     scope = session_scope()  # Fail before creating output or starting any UI.
+    if allow_mesa_index and backend != "nested":
+        raise ValueError("--allow-mesa-cache-index requires --backend nested")
+    if qml_profiler and qml_profiler not in PROFILE_PRESETS:
+        raise ValueError("unknown QML profiling preset")
     repo = Path(__file__).resolve().parents[1]
     wm, daemon = repo / "compositor/target/release/whiterose-wm", repo / "build/whiterosed"
     for program in (wm, daemon):
@@ -664,11 +784,18 @@ def session(qs, path, backend):
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         "time_namespace": time_namespace(), "actions": [], "qml_debug_started": False,
+        "qml_debug_transport_verified": False,
         "qsg_timeline_merged": False, "system_services": "unavailable_in_private_session",
         "render_policy": "headless_software" if backend == "headless" else "nested_host_toolkit_defaults",
         "provenance": [fingerprint(p) for p in (wm, daemon, qs, Path(__file__),
                        repo / "shell/shell.qml", repo / "shell/TraceController.qml", repo / "shell/TraceProtocol.js")],
         "interpretation": "diagnostic under development budget; state acknowledgments, not presentation",
+        "auxiliary_policy": {
+            "ordinary_per_file_bytes": MAX_OUTPUT, "ordinary_total_bytes": 2 * MAX_OUTPUT,
+            "total_regular_files": 64, "total_entries": 128, "sampled_not_quota": True,
+            "mesa_index_allowance": ({"relative_path": MESA_INDEX_PATH, "max_bytes": MESA_INDEX_BYTES}
+                                     if allow_mesa_index else None),
+        },
     }
     live = []
 
@@ -690,9 +817,24 @@ def session(qs, path, backend):
 
     try:
         output.report(report)
-        with cancellation() as cancelled, isolation() as (root, base):
+        with cancellation() as cancelled, isolation() as (root, base), contextlib.ExitStack() as cleanup:
+            # Run before TemporaryDirectory exits on failures too. Otherwise
+            # the artifact observer races a tree removed underneath live apps.
+            cleanup.callback(lambda: report.update(cleanup_verified=finish_all()) if live else None)
             env = session_environment(base, backend, os.environ)
             report["capabilities"] = probe(qs, base, root, cancelled)
+            collector = startup = None
+            if qml_profiler:
+                collector, startup, version = profiler_preflight(repo, qs, base, root, cancelled, output)
+                report["qml_profiler"] = {
+                    "enabled": True, "transport": "private_unix", "services": PROFILE_SERVICES,
+                    "preset": qml_profiler, "requested_features": PROFILE_PRESETS[qml_profiler],
+                    "qt": version, "window": "launcher_open_close_only_actions_3_4_not_startup",
+                    "allocation_sampling": False, "profiling_changes_timing": True,
+                    "provenance": [fingerprint(p) for p in (
+                        collector, startup, repo / "scripts/shell-profiler/collector.cpp",
+                        repo / "scripts/shell-profiler/startup.cpp", repo / "scripts/shell-profiler/CMakeLists.txt")],
+                }
             report["render_environment"] = {k: env[k] for k in ("QT_QUICK_BACKEND", "QSG_RHI_BACKEND", "QSG_RENDER_LOOP") if k in env}
             deadline = time.monotonic() + 30
 
@@ -727,8 +869,9 @@ def session(qs, path, backend):
                     check()
                     time.sleep(min(0.05, until - time.monotonic()) if until > time.monotonic() else 0)
 
-            def start(name, command, child_env, artifacts=False):
-                process = LiveCapture(name, command, child_env, root, output, artifacts=artifacts)
+            def start(name, command, child_env, artifacts=False, control=False):
+                process = LiveCapture(name, command, child_env, root, output, artifacts=artifacts,
+                                      allow_mesa_index=allow_mesa_index, control=control)
                 live.append(process)
                 check()
                 return process
@@ -759,8 +902,14 @@ def session(qs, path, backend):
             wait_for(lambda: Path(env["WHITEROSE_DAEMON_SOCKET"]).exists())
             for key in ("apps.setupDone", "quick.doNotDisturb"):
                 daemon_set(env["WHITEROSE_DAEMON_SOCKET"], key, True)
+            if collector:
+                profile = start("qml-profiler", [str(collector), str(run), qml_profiler], env, control=True)
+                wait_for(lambda: (run / "qml-profile").is_socket())
             shell_env = dict(env, WHITEROSE_SHELL_TRACE="1", QSG_INFO="1", QSG_RENDER_TIMING="1")
+            if startup:
+                shell_env.update({"LD_PRELOAD": str(startup), "WHITEROSE_QML_PROFILE_SOCKET": str(run / "qml-profile")})
             shell = start("shell", [qs, "--no-color", "--log-rules", QSG_RULES, "-p", str(repo / "shell")], shell_env)
+            report["qml_debug_started"] = bool(startup)
 
             def ipc(method, *args, tolerate=False):
                 check()
@@ -778,10 +927,23 @@ def session(qs, path, backend):
                 return trace_reply(data)
 
             wait_for(lambda: (v if (v := ipc("state", tolerate=True)) and v.get("ready") else None))
+            if collector:
+                state = wait_for(lambda: (s if (s := profiler_state(output)).get("kind") == "connected" else None))
+                if state.get("peer_pid") != shell.pid:
+                    raise ValueError("profiler_peer_pid_mismatch")
+                report["qml_profiler"]["owned_tcp_listeners_before"] = [
+                    owned_tcp_listeners(pid) for pid in (profile.pid, shell.pid)]
+                if any(report["qml_profiler"]["owned_tcp_listeners_before"]):
+                    raise ValueError("unexpected_profiler_tcp_listener")
             sequence = ("sync", "idle", "launcher_open", "launcher_close", "quick_open",
                         "quick_close", "clock_start", "clock_observe", "clock_stop", "sync")
             clock_before = None
             for ident, action in enumerate(sequence, 1):
+                if collector and ident == 3:
+                    report["qml_profiler"]["start_request_anchor"] = wall_anchor()
+                    profile.child.stdin.write(b"\x01")  # Fixed start, no code/settings payload.
+                    profile.child.stdin.flush()
+                    wait_for(lambda: profiler_state(output).get("kind") == "trace_started")
                 row = {"id": ident, "action": action, "parent_begin_anchor": wall_anchor(),
                        "begin_ns": monotonic_ns()}
                 value = ipc("run", ident, action)  # Never replay a state-changing request.
@@ -821,12 +983,29 @@ def session(qs, path, backend):
                         raise ValueError("visible_clock_did_not_advance")
                 else:
                     pause(1 if action == "idle" else 0.3)
+                if collector and ident == 4:
+                    report["qml_profiler"]["stop_request_anchor"] = wall_anchor()
+                    profile.child.stdin.write(b"\x00")
+                    profile.child.stdin.flush()
+                    wait_for(lambda: profiler_state(output).get("kind") == "complete")
+                    report["qml_profiler"]["complete_observed_anchor"] = wall_anchor()
             report["correlation"] = correlate(report["actions"])
+            if collector:
+                report["qml_profiler"]["owned_tcp_listeners_after"] = [
+                    owned_tcp_listeners(pid) for pid in (profile.pid, shell.pid)]
+                if any(report["qml_profiler"]["owned_tcp_listeners_after"]):
+                    raise ValueError("unexpected_profiler_tcp_listener")
             report["reason"] = "window_complete"
             check()
             # Stop shell/daemon before their display and bus; never drain by
             # restarting an application or raising a capture/safety limit.
             report["cleanup_verified"] = finish_all()
+            if collector:
+                # Qualify the final immutable stream, including any tail emitted
+                # during teardown, rather than an earlier completion prefix.
+                with os.fdopen(os.open("qml-profiler.log", os.O_RDONLY, dir_fd=output.fd), "rb") as log:
+                    report["qml_profiler"]["collection"] = verify_profile(log.read(MAX_OUTPUT + 1), shell.pid, qml_profiler)
+                report["qml_debug_transport_verified"] = True
             with os.fdopen(os.open("shell.log", os.O_RDONLY, dir_fd=output.fd), "rb") as log:
                 shell_data = log.read(MAX_OUTPUT)
             report["qsg_timing_lines"] = sum(b"qt.scenegraph.time." in line for line in shell_data.splitlines())
@@ -862,11 +1041,16 @@ def main(argv=None):
             command.add_argument("--output", required=True, help="new private capture directory")
         if name == "session":
             command.add_argument("--backend", choices=("headless", "nested"), default="headless")
+            command.add_argument("--allow-mesa-cache-index", action="store_true",
+                                 help="explicitly budget one private Mesa index (2,097,160 bytes); nested only")
+            command.add_argument("--qml-profiler", nargs="?", choices=PROFILE_PRESETS, const="bindings",
+                                 help="profile launcher open/close over private Unix IPC; default preset: bindings")
     args = parser.parse_args(argv)
     try:
         qs = executable(args.qs)
         if args.command == "session":
-            return session(qs, args.output, args.backend)
+            return session(qs, args.output, args.backend, allow_mesa_index=args.allow_mesa_cache_index,
+                           qml_profiler=args.qml_profiler)
         if args.command == "fixture":
             code = fixture(qs, args.output)
             print("trace-shell: " + ("complete" if code == 0 else "incomplete")
