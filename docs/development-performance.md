@@ -423,6 +423,8 @@ requests stop at a 30-second session deadline; producer observers also have a
 35-second deadline. Preflight, filesystem I/O and cleanup may extend elapsed
 time. `capture.json` starts incomplete and contains the schema-2 session result,
 binary/source fingerprints, boot/time-namespace identity, and action records.
+Source fingerprints include the launcher view, command configuration and shared
+search/parser library, so launcher changes are identifiable in new captures.
 Fingerprinting warms file caches: this is not a cold-start benchmark.
 
 Completion requires all actions and ordered markers, advancing clock readout,
@@ -518,12 +520,22 @@ completion, unexpected services, wrong peers, early exit or a cap stop makes
 the whole session incomplete; no automatic retry occurs.
 
 A short headless `bindings` smoke passed. The explicitly broader
-`--qml-profiler javascript` preset adds function-call events; it is **not
-qualified under these caps** on the tested launcher. Both full-session and
-launcher-only diagnostic attempts hit the event bound and remain preserved,
-not relabelled as passing binding profiles. Combined nested/profiler capture
-has not been validated; its extra Unix socket still counts toward the unchanged
-auxiliary entry guard.
+`--qml-profiler javascript` preset adds function-call events. Earlier
+full-session and launcher-only attempts hit the event bound and remain
+preserved, not relabelled as passing binding profiles.
+
+Source-location analysis identified the largest callback block as **PATH
+command parsing**, not desktop-app enumeration. The parser now compacts its
+split array in place instead of calling a filter function for every command
+and allocating a second array. The inventory, initial scan, refresh policy and
+search behavior are unchanged. One post-change headless `javascript` capture
+completed the same launcher-only window with 7,924 events under the unchanged
+8,192-event cap. This has little headroom: other inventories/frame counts can
+still stop collection. Fewer function-boundary events are not a measured
+runtime speedup, and this does not qualify full-session JavaScript tracing.
+
+Combined nested/profiler capture has not been validated; its extra Unix socket
+still counts toward the unchanged auxiliary entry guard.
 
 Optional compiled-helper lifecycle/default-off checks (not live shell tracing):
 

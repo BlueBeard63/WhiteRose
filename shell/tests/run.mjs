@@ -16,7 +16,7 @@ function load(file, names, deps = {}) {
 const Calc = load("Calc.js", ["evaluate", "calculate"]);
 const CalcInput = load("../apps/calculator/qml/Input.js", ["operandRange", "transform", "keys"]);
 const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle", "idleInterval"]);
-const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
+const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "parseCommands", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
 const DragData = load("DragData.js", ["fileUri", "forFiles", "forEntry"]);
 const QS = load("QuickSettings.js", ["uptime", "duration", "batteryLine", "nightLightUntil", "nextProfile", "profileName", "initials", "displayName"]);
 const N = load("Notifications.js", ["ago", "shouldPopup", "popupTimeout", "buttons", "hasDefault", "iconKind", "themedImageName", "rememberApp"]);
@@ -233,6 +233,33 @@ test("not calculations", () => {
 });
 
 // ---- Search ------------------------------------------------------------
+test("command parsing keeps the existing blank/dot-name policy without trimming", () => {
+    for (const text of ["", "\n", ".\n..\n.hidden\n", "echo\nfish\n",
+        "\n.hidden\necho\n\nfish", "b\na\na\n .visible\n\tname\nécho\n工具\nx\r\n--flag\n"]) {
+        assert.deepEqual(Search.parseCommands(text), text.split("\n").filter(c => c !== "" && !c.startsWith(".")));
+    }
+    const config = readFileSync(join(here, "..", "LauncherConfig.qml"), "utf8");
+    assert.match(config, /onStreamFinished: root\.commands = Search\.parseCommands\(text\)/);
+    assert.match(config, /Component\.onCompleted: scanCommands\(\)/, "keep the initial scan, including All's exact command matches");
+});
+test("command parsing compacts the one split array instead of allocating a filter result", () => {
+    const names = ["", "alpha", ".hidden", "beta", "", "gamma", ""];
+    let splits = 0;
+    const text = { split(separator) {
+        assert.equal(separator, "\n");
+        splits++;
+        return names;
+    } };
+    assert.equal(Search.parseCommands(text), names);
+    assert.equal(splits, 1);
+    assert.deepEqual(names, ["alpha", "beta", "gamma"]);
+});
+test("large generated command inventories match the previous parser exactly", () => {
+    const names = Array.from({ length: 8192 }, (_, i) =>
+        i % 13 === 0 ? "" : i % 7 === 0 ? `.hidden-${i}` : i % 5 === 0 ? `tool ${i}` : `tool-${i % 4096}`);
+    const text = names.join("\n");
+    assert.deepEqual(Search.parseCommands(text), names.filter(c => c !== "" && !c.startsWith(".")));
+});
 test("scientific functions and angle modes share the calculator engine", () => {
     assert.equal(Calc.calculate("sin(30)+2^3", { angle: "deg" }).result, "8.5");
     assert.equal(Calc.calculate("asin(0.5)", { angle: "deg" }).result, "30");

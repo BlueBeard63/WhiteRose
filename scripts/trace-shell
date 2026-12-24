@@ -788,7 +788,8 @@ def session(qs, path, backend, *, allow_mesa_index=False, qml_profiler=None):
         "qsg_timeline_merged": False, "system_services": "unavailable_in_private_session",
         "render_policy": "headless_software" if backend == "headless" else "nested_host_toolkit_defaults",
         "provenance": [fingerprint(p) for p in (wm, daemon, qs, Path(__file__),
-                       repo / "shell/shell.qml", repo / "shell/TraceController.qml", repo / "shell/TraceProtocol.js")],
+                       repo / "shell/shell.qml", repo / "shell/TraceController.qml", repo / "shell/TraceProtocol.js",
+                       repo / "shell/LauncherConfig.qml", repo / "shell/LauncherView.qml", repo / "shell/Search.js")],
         "interpretation": "diagnostic under development budget; state acknowledgments, not presentation",
         "auxiliary_policy": {
             "ordinary_per_file_bytes": MAX_OUTPUT, "ordinary_total_bytes": 2 * MAX_OUTPUT,

@@ -99,6 +99,19 @@ function tildify(path, home) {
     return home && path.indexOf(home) === 0 ? "~" + path.slice(home.length) : path;
 }
 
+// The command scanner already sorts/deduplicates its newline-delimited output.
+// Compact the split array in place: avoid a callback per PATH entry and a
+// second array, without trimming command names or changing their order.
+function parseCommands(text) {
+    var names = text.split("\n"), kept = 0;
+    for (var i = 0; i < names.length; i++) {
+        var name = names[i];
+        if (name !== "" && name.charAt(0) !== ".") names[kept++] = name;
+    }
+    names.length = kept;
+    return names;
+}
+
 // Programs on $PATH whose name starts with the query (or has a part after a
 // "-" or "." that does), best first. A match in the middle ("ht" in
 // "ethtool") is noise among thousands of programs. `commands` is the list of

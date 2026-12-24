@@ -56,7 +56,7 @@ Singleton {
         id: scan
         command: ["sh", "-c", "IFS=:; for d in $PATH; do [ -d \"$d\" ] && ls -1 \"$d\"; done 2>/dev/null | sort -u"]
         stdout: StdioCollector {
-            onStreamFinished: root.commands = text.split("\n").filter(c => c !== "" && !c.startsWith("."))
+            onStreamFinished: root.commands = Search.parseCommands(text)
         }
     }
     Component.onCompleted: scanCommands()
