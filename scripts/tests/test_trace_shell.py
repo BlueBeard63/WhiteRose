@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,106 @@ def load():
 
 
 class ShellTraceTests(unittest.TestCase):
+    def test_session_requires_kernel_budget_scope_not_just_an_environment_claim(self):
+        module = load()
+        with patch.dict(os.environ, {"WHITEROSE_DEV_JOB_ACTIVE": "1"}), \
+                patch.object(module, "cgroup", return_value="0::/ordinary.scope"):
+            with self.assertRaisesRegex(ValueError, "scope required"):
+                module.session_scope()
+        with patch.dict(os.environ, {"WHITEROSE_DEV_JOB_ACTIVE": "1"}), \
+                patch.object(module, "cgroup", return_value="0::/background.slice/whiterose-dev-123-test.scope"):
+            self.assertIn("whiterose-dev-", module.session_scope())
+
+    def test_session_environment_keeps_private_state_and_only_explicit_host_display(self):
+        module = load()
+        with module.isolation() as (root, base), socket.socket(socket.AF_UNIX) as host_socket:
+            display = root / "host"
+            host_socket.bind(str(display))
+            env = module.session_environment(base, "nested", {
+                "WAYLAND_DISPLAY": str(display), "QML_DEBUG_SERVER_PATH": "PRIVATE",
+                "DBUS_SESSION_BUS_ADDRESS": "PRIVATE", "QSG_RHI_BACKEND": "opengl",
+            })
+            self.assertEqual(env["WAYLAND_DISPLAY"], str(display))
+            self.assertEqual(env["HOME"], base["HOME"])
+            self.assertNotIn("PRIVATE", env.values())
+            self.assertEqual(env["QSG_RHI_BACKEND"], "opengl")
+            self.assertNotIn("QT_QUICK_BACKEND", env)
+            self.assertEqual(env["WHITEROSE_APP_SCOPES"], "0")
+            self.assertEqual(module.session_environment(base, "headless", {})["QT_QUICK_BACKEND"], "software")
+            with self.assertRaises(ValueError):
+                module.session_environment(base, "nested", {})
+
+    def test_clock_correlation_is_an_envelope_and_rejects_clock_steps(self):
+        module = load()
+        rows = [
+            {"begin_ns": 1_000_000, "end_ns": 3_000_000,
+             "shell": {"received_wall_ms": 1002, "replied_wall_ms": 1002}},
+            {"begin_ns": 11_000_000, "end_ns": 13_000_000,
+             "shell": {"received_wall_ms": 1012, "replied_wall_ms": 1012}},
+        ]
+        result = module.correlate(rows)
+        self.assertEqual(result["shell_wall_minus_parent_monotonic_ns"], [999_000_000, 1_002_000_000])
+        self.assertEqual(result["bound_width_ns"], 3_000_000)
+        rows[1]["shell"]["received_wall_ms"] += 1000
+        rows[1]["shell"]["replied_wall_ms"] += 1000
+        with self.assertRaises(ValueError):
+            module.correlate(rows)
+
+    def test_parent_clock_anchors_must_intersect_shell_envelope(self):
+        module = load()
+        row = {"begin_ns": 1_000_000, "end_ns": 3_000_000,
+               "shell": {"received_wall_ms": 1002, "replied_wall_ms": 1002},
+               "parent_begin_anchor": {"wall_ns": 1_000_000_150, "monotonic_before_ns": 100,
+                                       "monotonic_after_ns": 200}}
+        self.assertEqual(module.correlate([row])["parent_wall_minus_monotonic_ns"], [999_999_950, 1_000_000_050])
+        row["parent_begin_anchor"]["wall_ns"] += 100_000_000
+        with self.assertRaises(ValueError):
+            module.correlate([row])
+
+    def test_action_markers_must_be_complete_ordered_and_unrepeated(self):
+        module = load()
+        rows = [{"id": 1, "action": "sync"}]
+        lines = b'INFO qml: WR_SHELL_TRACE {"id":1,"action":"sync","phase":"received"}\n' \
+                b'INFO qml: WR_SHELL_TRACE {"id":1,"action":"sync","phase":"applied"}\n'
+        self.assertTrue(module.markers(lines, rows))
+        self.assertFalse(module.markers(lines + lines, rows))
+        self.assertFalse(module.markers(lines.splitlines()[0], rows))
+        self.assertFalse(module.markers(b"WR_SHELL_TRACE not-json", rows))
+
+    def test_raw_service_errors_remain_visible_and_qml_errors_are_fatal_to_collection(self):
+        module = load()
+        data = b" ERROR quickshell.network: private system service unavailable\n WARN scene: fixture warning\n"
+        self.assertEqual(module.log_findings(data), {"warning_lines": 1, "error_lines": 1, "fatal_or_qml_errors": 0})
+        self.assertEqual(module.log_findings(data + b" ERROR scene: broken component\n")["fatal_or_qml_errors"], 1)
+        self.assertEqual(module.log_findings(b" WARN scene: TypeError: broken binding\n")["fatal_or_qml_errors"], 1)
+
+    def test_live_capture_owns_cleanup_and_finish_is_idempotent(self):
+        module = load()
+        with tempfile.TemporaryDirectory() as temp, module.isolation() as (root, env):
+            output = module.PrivateOutput(Path(temp) / "capture")
+            try:
+                live = module.LiveCapture("worker", [sys.executable, "-c", "import time; time.sleep(10)"], env, root, output)
+                self.assertTrue(live.finish())
+                self.assertTrue(live.finish())
+                self.assertTrue(live.result["group_gone"])
+            finally:
+                output.close()
+
+    def test_early_exit_is_preserved_and_never_qualified_as_a_normal_stop(self):
+        module = load()
+        with tempfile.TemporaryDirectory() as temp, module.isolation() as (root, env):
+            path = Path(temp) / "capture"
+            output = module.PrivateOutput(path)
+            try:
+                live = module.LiveCapture("worker", [sys.executable, "-c", "print('done')"], env, root, output)
+                self.assertTrue(live.done.wait(timeout=5))
+                self.assertTrue(live.finish(), "verified cleanup is separate from an unexpected early exit")
+                self.assertFalse(live.result["expected_stop"])
+                self.assertEqual((path / "worker.log").read_bytes(), b"done\n")
+                self.assertEqual(live.result["reason"], "process_exit")
+            finally:
+                output.close()
+
     def test_environment_does_not_inherit_desktop_accounts_or_debugging(self):
         module = load()
         with patch.dict(os.environ, {
@@ -113,6 +214,7 @@ class ShellTraceTests(unittest.TestCase):
                 env, root, artifact_tree=root,
             )
             self.assertEqual(result["reason"], "auxiliary_limit")
+            self.assertEqual(result["auxiliary_violation"]["relative_path"], "oversized")
 
     def test_probe_only_passes_help_and_version_never_debug(self):
         module = load()

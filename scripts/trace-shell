@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Probe QuickShell tracing or capture a fixed, isolated QSG support fixture.
+"""Probe QuickShell tracing or capture a fixed, isolated QSG/shell session.
 
 This does not attach to a shell, run arbitrary QML, or enable a QML debug server.
-Run the fixture through scripts/dev-job. It is not a performance benchmark.
+Run captures through scripts/dev-job. These are not performance benchmarks.
 """
 
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import selectors
 import shutil
 import signal
 import stat
 import subprocess
+import socket
+import sys
 import tempfile
+import threading
 import time
 
 
@@ -82,11 +87,24 @@ def time_namespace(pid="self"):
         return None
 
 
-def child_limits():
-    os.umask(0o077)
-    # Do not use RLIMIT_FSIZE: it also caps Qt's memory-backed JS VM stack.
-    # Captured bytes are hard-capped; auxiliary regular files are sampled below.
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+SPAWN_LOCK = threading.Lock()
+
+
+def spawn(command, env, cwd):
+    # Avoid Python preexec_fn once stream-reader threads exist. Only this
+    # controller's children inherit the temporary core soft limit and umask.
+    # RLIMIT_FSIZE would also cap Qt's memory-backed JavaScript VM stack.
+    with SPAWN_LOCK:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+        try:
+            return subprocess.Popen(
+                command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                start_new_session=True, umask=0o077,
+            )
+        finally:
+            resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
 
 
 def isolated_environment(home, runtime):
@@ -126,7 +144,7 @@ def isolation():
         yield root, isolated_environment(home, runtime)
 
 
-def artifact_usage(root):
+def artifact_usage(root, violation=None):
     """Bound the walk as well as files/bytes; never follow auxiliary symlinks."""
     pending = [Path(root)]
     result = {"regular_files": 0, "regular_bytes": 0, "largest_regular_file": 0, "entries": 0}
@@ -135,8 +153,13 @@ def artifact_usage(root):
             for entry in entries:
                 result["entries"] += 1
                 if result["entries"] > 128:
+                    if violation is not None:
+                        violation.update({"kind": "entry_count"})
                     return result, True
-                info = entry.stat(follow_symlinks=False)
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # A sampled auxiliary/cache file was renamed.
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
                 elif stat.S_ISREG(info.st_mode):
@@ -145,34 +168,35 @@ def artifact_usage(root):
                     result["largest_regular_file"] = max(result["largest_regular_file"], info.st_size)
                     if (info.st_size > MAX_OUTPUT or result["regular_bytes"] > 2 * MAX_OUTPUT
                             or result["regular_files"] > 64):
+                        if violation is not None:
+                            violation.update({"kind": "file_size" if info.st_size > MAX_OUTPUT else "total_or_file_count",
+                                              "relative_path": str(Path(entry.path).relative_to(root)), "bytes": info.st_size})
                         return result, True
     return result, False
 
 
-def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda: False, artifact_tree=None):
+def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda: False,
+            artifact_tree=None, child=None, sink=None, grace=0.05):
     """Bound one owned process group, retaining its leader until cleanup.
 
     Read timestamps bracket observer reads, NOT producer execution or logging.
     WNOWAIT keeps the leader PID reserved until the final group signals finish.
     """
     began = monotonic_ns()
-    child = subprocess.Popen(
-        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=True, preexec_fn=child_limits,
-    )
+    child = child if child is not None else spawn(command, env, cwd)
     namespace = time_namespace(child.pid)
     data = bytearray()
     reads = []
     reason = "process_exit"
     eof = False
     peak = {}
+    violation = {}
 
     def sample_artifacts():
         if artifact_tree is None:
             return None
         try:
-            usage, exceeded = artifact_usage(artifact_tree)
+            usage, exceeded = artifact_usage(artifact_tree, violation)
         except OSError:
             return "artifact_scan_failed"
         for key, value in usage.items():
@@ -208,6 +232,10 @@ def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda:
                         eof = True
                         break
                     saved = chunk[:max(0, limit - len(data))]
+                    if sink is not None and sink.write(saved) != len(saved):
+                        reason = "capture_io_error"
+                        eof = True
+                        break
                     reads.append({
                         "read_begin_ns": before, "read_end_ns": after,
                         "offset": len(data), "bytes": len(saved),
@@ -233,7 +261,11 @@ def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda:
         # No poll()/wait() above: every signal still names this reserved group.
         try:
             os.killpg(child.pid, signal.SIGTERM)
-            time.sleep(0.05)
+            until = time.monotonic() + grace
+            while time.monotonic() < until:
+                if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                    break
+                time.sleep(0.005)
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
@@ -250,6 +282,7 @@ def capture(command, env, cwd, *, timeout=5, limit=MAX_OUTPUT, cancelled=lambda:
         "parent_time_namespace": time_namespace(),
         "child_time_namespace": namespace, "reads": reads,
         "sampled_auxiliary_peak": peak,
+        "auxiliary_violation": violation,
     }, bytes(data)
 
 
@@ -335,18 +368,22 @@ class PrivateOutput:
         finally:
             os.close(parent)
 
-    def write(self, name, data):
+    def open(self, name):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=self.fd)
-        with os.fdopen(fd, "wb") as stream:
+        return os.fdopen(fd, "wb", buffering=0)
+
+    def write(self, name, data):
+        with self.open(name) as stream:
             stream.write(data)
 
-    def report(self, value):
+    def report(self, value, name="capture.json"):
         data = (json.dumps(value, indent=2) + "\n").encode()
         if len(data) > MAX_METADATA:
             raise ValueError("capture metadata exceeds its limit")
-        self.write("capture.next.json", data)
-        os.rename("capture.next.json", "capture.json", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        temporary = name.removesuffix(".json") + ".next.json"
+        self.write(temporary, data)
+        os.rename(temporary, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
 
     def close(self):
         os.close(self.fd)
@@ -401,17 +438,435 @@ def fixture(qs, path, cancelled=lambda: False):
         output.close()
 
 
+def cgroup(pid="self"):
+    return Path(f"/proc/{pid}/cgroup").read_text()[:4096].strip()
+
+
+def session_scope():
+    value = cgroup()
+    if os.environ.get("WHITEROSE_DEV_JOB_ACTIVE") != "1" or not re.search(r"/whiterose-dev-[^/]+\.scope(?:/|$)", value):
+        raise ValueError("session capture requires scripts/dev-job --scope required -- scripts/trace-shell session ...")
+    return value
+
+
+class LiveCapture:
+    """One unrestarted process, with independently drained, hard-capped output."""
+    def __init__(self, name, command, env, root, output, *, artifacts=False):
+        self.name, self.output = name, output
+        self.stop_requested = threading.Event()
+        self.done = threading.Event()
+        self.result = {"complete": False, "reason": "incomplete"}
+        output.report(self.result, name + ".json")
+        self.sink = output.open(name + ".log")
+        try:
+            self.child = spawn(command, env, root)
+        except BaseException:
+            self.sink.close()
+            raise
+        self.pid = self.child.pid
+        self.finished = None
+        try:
+            self.namespace = time_namespace(self.pid)
+            self.scope = cgroup(self.pid)
+        except OSError:
+            try:
+                capture([], env, root, child=self.child, cancelled=lambda: True, sink=self.sink)
+            finally:
+                self.sink.close()
+            raise
+
+        def collect():
+            try:
+                self.result, _ = capture(
+                    [], env, root, timeout=35, child=self.child, sink=self.sink,
+                    cancelled=self.stop_requested.is_set, grace=0.5,
+                    artifact_tree=root if artifacts else None,
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.result = {"reason": "capture_failed"}
+            finally:
+                self.result["bytes"] = os.fstat(self.sink.fileno()).st_size
+                self.sink.close()
+                self.done.set()
+
+        self.thread = threading.Thread(target=collect, daemon=True)
+        self.thread.start()
+
+    def finish(self):
+        if self.finished is not None:
+            return self.finished
+        was_done = self.done.is_set()
+        self.stop_requested.set()
+        self.thread.join(timeout=4)
+        gone = False
+        # Query only after reaping; never signal a potentially recycled PID/group.
+        if self.done.is_set():
+            until = time.monotonic() + 1
+            while time.monotonic() < until:
+                try:
+                    os.killpg(self.pid, 0)
+                except ProcessLookupError:
+                    gone = True
+                    break
+                time.sleep(0.01)
+        self.result.update({
+            "pid": self.pid, "cgroup": self.scope, "time_namespace": self.namespace,
+            "controller_stop": not was_done, "group_gone": gone,
+        })
+        self.result["expected_stop"] = (not was_done and self.result.get("reason") == "cancelled"
+                                        and self.result.get("returncode") in (0, -signal.SIGTERM))
+        self.finished = gone and self.done.is_set()
+        self.output.report(self.result, self.name + ".json")
+        return self.finished
+
+
+def session_environment(base, backend, host):
+    env = dict(base)
+    env["QT_QPA_PLATFORM"] = "wayland"
+    env["WHITEROSE_APP_SCOPES"] = "0"
+    env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(Path(env["XDG_RUNTIME_DIR"]) / "bus")
+    env["WHITEROSE_FILES"] = str(Path(env["HOME"]) / "no-indexer")
+    env["WHITEROSE_CLOCKS"] = str(Path(env["HOME"]) / "no-clock-app")
+    if backend == "nested":
+        display = host.get("WAYLAND_DISPLAY", "")
+        runtime = host.get("XDG_RUNTIME_DIR", "")
+        if not display or (not os.path.isabs(display) and not runtime):
+            raise ValueError("nested capture requires a host Wayland display; no DRM fallback")
+        display = str(Path(runtime) / display) if not os.path.isabs(display) else display
+        if not stat.S_ISSOCK(os.stat(display).st_mode):
+            raise ValueError("host Wayland display is not a socket")
+        env["WAYLAND_DISPLAY"] = display
+        env.pop("QT_QUICK_BACKEND", None)
+        for key in ("QT_QUICK_BACKEND", "QSG_RHI_BACKEND", "QSG_RENDER_LOOP"):
+            if host.get(key):
+                env[key] = host[key]
+    else:
+        env["WAYLAND_DISPLAY"] = "no-host-display"
+        env["QT_QUICK_BACKEND"] = "software"
+    return env
+
+
+def trace_reply(data):
+    try:
+        value = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("invalid shell acknowledgment") from None
+    if not isinstance(value, dict) or value.get("error"):
+        raise ValueError("shell rejected trace command")
+    return value
+
+
+def wall_anchor():
+    before = monotonic_ns()
+    wall = time.clock_gettime_ns(time.CLOCK_REALTIME)
+    return {"monotonic_before_ns": before, "wall_ns": wall, "monotonic_after_ns": monotonic_ns()}
+
+
+def anchor_bounds(row):
+    """Bounds for shell Date.now() minus parent MONOTONIC, not a point offset."""
+    start, end = row["begin_ns"], row["end_ns"]
+    received, replied = row["shell"]["received_wall_ms"], row["shell"]["replied_wall_ms"]
+    if (not all(type(x) is int for x in (start, end, received, replied))
+            or start > end or received > replied):
+        raise ValueError("invalid clock anchor")
+    return received * 1_000_000 - end, (replied + 1) * 1_000_000 - start
+
+
+def correlate(rows):
+    bounds = [anchor_bounds(row) for row in rows]
+    low, high = max(x[0] for x in bounds), min(x[1] for x in bounds)
+    if low > high:
+        raise ValueError("shell wall clock anchors are inconsistent")
+    result = {"shell_wall_minus_parent_monotonic_ns": [low, high],
+              "bound_width_ns": high - low, "model": "coarse_wall_clock_envelope_not_point_alignment"}
+    anchors = [r[key] for r in rows for key in ("parent_begin_anchor", "parent_end_anchor") if key in r]
+    if anchors:
+        parent_low = max(a["wall_ns"] - a["monotonic_after_ns"] for a in anchors)
+        parent_high = min(a["wall_ns"] - a["monotonic_before_ns"] for a in anchors)
+        if parent_low > parent_high or max(parent_low, low) > min(parent_high, high):
+            raise ValueError("parent_and_shell_clock_anchors_disagree")
+        result["parent_wall_minus_monotonic_ns"] = [parent_low, parent_high]
+    return result
+
+
+def markers(data, rows):
+    found = []
+    for line in data.splitlines():
+        if b"WR_SHELL_TRACE " in line:
+            try:
+                item = json.loads(line.split(b"WR_SHELL_TRACE ", 1)[1])
+            except ValueError:
+                return False
+            found.append((item.get("id"), item.get("action"), item.get("phase")))
+    expected = [(r["id"], r["action"], phase) for r in rows for phase in ("received", "applied")]
+    return found == expected
+
+
+def log_findings(data):
+    lines = data.splitlines()
+    return {
+        "warning_lines": sum(b" WARN " in line for line in lines),
+        "error_lines": sum(b" ERROR " in line for line in lines),
+        "fatal_or_qml_errors": sum(
+            any(token in line for token in (
+                b" FATAL", b" ERROR scene:", b" ERROR qml:", b"Failed to load configuration",
+                b"ReferenceError:", b"TypeError:", b"SyntaxError:", b"is not a type",
+                b"Cannot assign to non-existent property", b"Component is not ready",
+            ))
+            for line in lines
+        ),
+    }
+
+
+def fingerprint(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return {"path": str(Path(path).resolve()), "bytes": Path(path).stat().st_size, "sha256": digest.hexdigest()}
+
+
+def daemon_set(path, key, value):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(2)
+        conn.connect(str(path))
+        conn.sendall((json.dumps({"id": 1, "op": "set", "key": key, "value": value}) + "\n").encode())
+        data = b""
+        while len(data) <= 64 << 10:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+            while b"\n" in data:
+                line, data = data.split(b"\n", 1)
+                reply = json.loads(line)
+                if reply.get("reply") == 1:
+                    if reply.get("error"):
+                        raise ValueError("isolated settings seed failed")
+                    return
+    raise ValueError("isolated daemon did not acknowledge settings")
+
+
+def session(qs, path, backend):
+    scope = session_scope()  # Fail before creating output or starting any UI.
+    repo = Path(__file__).resolve().parents[1]
+    wm, daemon = repo / "compositor/target/release/whiterose-wm", repo / "build/whiterosed"
+    for program in (wm, daemon):
+        if not program.is_file() or not os.access(program, os.X_OK):
+            raise ValueError("build the checkout first with make build")
+    bus = shutil.which("dbus-daemon")
+    if not bus:
+        raise ValueError("dbus-daemon is required; nothing was installed")
+    output = PrivateOutput(path)
+    report = {
+        "schema": 2, "complete": False, "reason": "incomplete", "fixture": "real-shell-v1",
+        "backend": backend, "scope": scope, "clock": "CLOCK_MONOTONIC",
+        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "time_namespace": time_namespace(), "actions": [], "qml_debug_started": False,
+        "qsg_timeline_merged": False, "system_services": "unavailable_in_private_session",
+        "render_policy": "headless_software" if backend == "headless" else "nested_host_toolkit_defaults",
+        "provenance": [fingerprint(p) for p in (wm, daemon, qs, Path(__file__),
+                       repo / "shell/shell.qml", repo / "shell/TraceController.qml", repo / "shell/TraceProtocol.js")],
+        "interpretation": "diagnostic under development budget; state acknowledgments, not presentation",
+    }
+    live = []
+
+    def finish_all():
+        results = []
+        for process in reversed(live):
+            try:
+                results.append(process.finish())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                results.append(False)
+        report["processes_expected_stop"] = all(p.result.get("expected_stop", False) for p in live)
+        report["processes"] = [
+            {"role": p.name, "reason": p.result.get("reason"), "returncode": p.result.get("returncode"),
+             "expected_stop": p.result.get("expected_stop", False), "group_gone": p.result.get("group_gone", False)}
+            for p in live
+        ]
+        live.clear()
+        return all(results)
+
+    try:
+        output.report(report)
+        with cancellation() as cancelled, isolation() as (root, base):
+            env = session_environment(base, backend, os.environ)
+            report["capabilities"] = probe(qs, base, root, cancelled)
+            report["render_environment"] = {k: env[k] for k in ("QT_QUICK_BACKEND", "QSG_RHI_BACKEND", "QSG_RENDER_LOOP") if k in env}
+            deadline = time.monotonic() + 30
+
+            def check():
+                if cancelled():
+                    raise ValueError("cancelled")
+                if time.monotonic() >= deadline:
+                    raise ValueError("session_deadline")
+                for process in live:
+                    if process.done.is_set():
+                        raise ValueError(process.name + "_" + process.result.get("reason", "capture_failed"))
+                if any(p.scope != scope or p.namespace != report["time_namespace"] for p in live):
+                    raise ValueError("process_identity_mismatch")
+                if any(cgroup(p.pid) != scope for p in live):
+                    raise ValueError("process_left_scope")
+                if not report["time_namespace"]:
+                    raise ValueError("clock_namespace_unavailable")
+
+            def wait_for(predicate):
+                until = min(deadline, time.monotonic() + 8)
+                while time.monotonic() < until:
+                    check()
+                    value = predicate()
+                    if value:
+                        return value
+                    time.sleep(0.05)
+                raise ValueError("readiness_deadline")
+
+            def pause(seconds):
+                until = time.monotonic() + seconds
+                while time.monotonic() < until:
+                    check()
+                    time.sleep(min(0.05, until - time.monotonic()) if until > time.monotonic() else 0)
+
+            def start(name, command, child_env, artifacts=False):
+                process = LiveCapture(name, command, child_env, root, output, artifacts=artifacts)
+                live.append(process)
+                check()
+                return process
+
+            # No service directories: this bus cannot auto-activate host services.
+            bus_config = root / "bus.conf"
+            bus_config.write_text(
+                "<busconfig><type>session</type><listen>" + env["DBUS_SESSION_BUS_ADDRESS"]
+                + "</listen><auth>EXTERNAL</auth><policy context=\"default\">"
+                "<allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/>"
+                "</policy></busconfig>"
+            )
+            start("bus", [bus, "--nofork", "--config-file", str(bus_config)], env)
+            run = Path(env["XDG_RUNTIME_DIR"])
+            wait_for(lambda: (run / "bus").exists())
+            # Empty commands disable the production restart supervisor completely.
+            start("compositor", [str(wm), "--backend", backend, "--daemon", "", "--shell", ""], env, artifacts=True)
+
+            def display_ready():
+                sockets = [p for p in run.glob("wayland-*") if re.fullmatch(r"wayland-\d+", p.name) and p.is_socket()]
+                return sockets[0].name if len(sockets) == 1 and (run / ("whiterose-" + sockets[0].name + ".sock")).exists() else None
+
+            display = wait_for(display_ready)
+            env.update({"WAYLAND_DISPLAY": display,
+                        "WHITEROSE_SOCKET": str(run / ("whiterose-" + display + ".sock")),
+                        "WHITEROSE_DAEMON_SOCKET": str(run / ("whiterosed-" + display + ".sock"))})
+            start("daemon", [str(daemon), "serve"], env)
+            wait_for(lambda: Path(env["WHITEROSE_DAEMON_SOCKET"]).exists())
+            for key in ("apps.setupDone", "quick.doNotDisturb"):
+                daemon_set(env["WHITEROSE_DAEMON_SOCKET"], key, True)
+            shell_env = dict(env, WHITEROSE_SHELL_TRACE="1", QSG_INFO="1", QSG_RENDER_TIMING="1")
+            shell = start("shell", [qs, "--no-color", "--log-rules", QSG_RULES, "-p", str(repo / "shell")], shell_env)
+
+            def ipc(method, *args, tolerate=False):
+                check()
+                result, data = capture(
+                    [qs, "--no-color", "ipc", "--pid", str(shell.pid), "call", "wr_trace", method, *map(str, args)],
+                    env, root, timeout=min(2, max(0.01, deadline - time.monotonic())), limit=16 << 10,
+                    cancelled=cancelled,
+                )
+                if result["reason"] != "process_exit":
+                    raise ValueError("ipc_" + result["reason"])
+                if result["returncode"] != 0:
+                    if tolerate:
+                        return None
+                    raise ValueError("shell_ipc_failed")
+                return trace_reply(data)
+
+            wait_for(lambda: (v if (v := ipc("state", tolerate=True)) and v.get("ready") else None))
+            sequence = ("sync", "idle", "launcher_open", "launcher_close", "quick_open",
+                        "quick_close", "clock_start", "clock_observe", "clock_stop", "sync")
+            clock_before = None
+            for ident, action in enumerate(sequence, 1):
+                row = {"id": ident, "action": action, "parent_begin_anchor": wall_anchor(),
+                       "begin_ns": monotonic_ns()}
+                value = ipc("run", ident, action)  # Never replay a state-changing request.
+
+                def applied():
+                    nonlocal value
+                    if value.get("id") != ident or value.get("action") != action or value.get("phase") == "failed":
+                        raise ValueError("action_acknowledgment_mismatch")
+                    expected_clock = action == "clock_start"
+                    if value.get("phase") == "applied" and (
+                        action not in ("clock_start", "clock_stop") or value.get("clock_running") == expected_clock
+                    ):
+                        return value
+                    value = ipc("status", ident)
+                    return None
+
+                value = wait_for(applied)
+                row.update({"end_ns": monotonic_ns(), "parent_end_anchor": wall_anchor(), "shell": value})
+                report["actions"].append(row)
+                if not value.get("ready"):
+                    raise ValueError("shell_disconnected")
+                if action == "launcher_open" and value.get("island") != "launcher":
+                    raise ValueError("launcher_state_mismatch")
+                if action == "quick_open" and value.get("panel") != "quick":
+                    raise ValueError("panel_state_mismatch")
+                if action not in ("launcher_open", "quick_open") and (
+                    value.get("island") != "idle" or value.get("panel") != "none"
+                ):
+                    raise ValueError("closed_state_mismatch")
+                if action in ("clock_start", "clock_stop") and type(value.get("daemon_request_id")) is not int:
+                    raise ValueError("missing_daemon_correlation_id")
+                if action == "clock_start":
+                    clock_before = value["clock_now_ms"]
+                    pause(1.25)
+                elif action == "clock_observe":
+                    if value["clock_viewers"] <= 0 or value["clock_now_ms"] <= clock_before:
+                        raise ValueError("visible_clock_did_not_advance")
+                else:
+                    pause(1 if action == "idle" else 0.3)
+            report["correlation"] = correlate(report["actions"])
+            report["reason"] = "window_complete"
+            check()
+            # Stop shell/daemon before their display and bus; never drain by
+            # restarting an application or raising a capture/safety limit.
+            report["cleanup_verified"] = finish_all()
+            with os.fdopen(os.open("shell.log", os.O_RDONLY, dir_fd=output.fd), "rb") as log:
+                shell_data = log.read(MAX_OUTPUT)
+            report["qsg_timing_lines"] = sum(b"qt.scenegraph.time." in line for line in shell_data.splitlines())
+            report["markers_verified"] = markers(shell_data, report["actions"])
+            report["shell_log_findings"] = log_findings(shell_data)
+            report["complete"] = bool(
+                report["cleanup_verified"] and report["markers_verified"] and report["qsg_timing_lines"]
+                and report["processes_expected_stop"] and not report["shell_log_findings"]["fatal_or_qml_errors"]
+            )
+            if not report["complete"]:
+                report["reason"] = "collection_or_cleanup_incomplete"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Fixed protocol errors go here; raw application errors stay private in logs.
+        report["complete"] = False
+        report["reason"] = str(error)[:200]
+    finally:
+        if live:
+            report["cleanup_verified"] = finish_all()
+        output.report(report)
+        output.close()
+    print("trace-shell: " + ("complete" if report["complete"] else "incomplete")
+          + "; see " + str(Path(path) / "capture.json"))
+    return 0 if report["complete"] else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("probe", "fixture"):
+    for name in ("probe", "fixture", "session"):
         command = commands.add_parser(name)
         command.add_argument("--qs", default="qs", help="trusted QuickShell executable")
-        if name == "fixture":
+        if name in ("fixture", "session"):
             command.add_argument("--output", required=True, help="new private capture directory")
+        if name == "session":
+            command.add_argument("--backend", choices=("headless", "nested"), default="headless")
     args = parser.parse_args(argv)
     try:
         qs = executable(args.qs)
+        if args.command == "session":
+            return session(qs, args.output, args.backend)
         if args.command == "fixture":
             code = fixture(qs, args.output)
             print("trace-shell: " + ("complete" if code == 0 else "incomplete")

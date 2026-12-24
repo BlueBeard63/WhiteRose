@@ -50,11 +50,23 @@ const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays"
 const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
 const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
 const DriveRequests = load("../apps/files/qml/DriveRequests.js", ["finish", "canOpen"]);
+const TraceProtocol = load("TraceProtocol.js", ["accepts"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
+
+test("shell trace commands are bounded, sequential and code-owned", () => {
+    assert.equal(TraceProtocol.accepts(1, "launcher_open", 0, false), true);
+    for (const [id, action, last, busy] of [
+        [0, "sync", 0, false], [33, "sync", 32, false], [1.5, "sync", 0, false],
+        [1, "sync", 1, false], [3, "sync", 1, false], [2, "sync", 1, true],
+        [1, "PRIVATE_REQUEST", 0, false], [1, "__proto__", 0, false]
+    ]) assert.equal(TraceProtocol.accepts(id, action, last, busy), false);
+    const entry = readFileSync(join(here, "..", "shell.qml"), "utf8");
+    assert.match(entry, /LazyLoader\s*\{\s*active: Quickshell\.env\("WHITEROSE_SHELL_TRACE"\) === "1"\s*TraceController \{\}/);
+});
 
 test("a critical memory warning sends people to Task Manager, not to a close action", () => {
     const text = Mem.warningText({ app: { reason: "growing" } }, "Firefox");

@@ -326,12 +326,13 @@ automatic upload, or automatic inclusion in benchmark bundles. Counter-enabled
 runs are diagnostics, not evidence of a speedup or a reason to change the state
 protocol; repeat ordinary performance measurements with diagnostics off.
 
-## Shell/render tracing: support probes
+## Private shell/render tracing
 
-The first tracing step is available in `scripts/trace-shell`; **full WhiteRose
-shell tracing and cross-process correlation are not implemented yet**. Nothing
-is added to the normal shell launch. The tool never attaches to an instance,
-reads existing shell logs, runs user-selected QML, or passes `--debug`.
+`scripts/trace-shell` provides capability probes, a synthetic QSG fixture, and
+an actual WhiteRose shell session. The shell's diagnostic controller is
+**off by default**, loaded only for the explicit startup opt-in used by the
+session runner. The tool never attaches to an existing shell, reads its logs,
+runs user-selected QML, or passes `--debug`.
 
 ```sh
 scripts/dev-job -- scripts/trace-shell probe
@@ -339,6 +340,10 @@ scripts/dev-job -- scripts/trace-shell probe
 mkdir -m 700 build/shell-traces
 scripts/dev-job -- scripts/trace-shell fixture \
   --output "$PWD/build/shell-traces/qsg-01"
+
+make build
+scripts/dev-job --scope required -- scripts/trace-shell session \
+  --output "$PWD/build/shell-traces/session-01"
 ```
 
 `probe` runs bounded `--version`/`--help` commands against the selected trusted
@@ -382,24 +387,97 @@ live-shell behavior or a speedup**. Millisecond-rounded `0ms` values are not
 zero-latency measurements. See Qt's [renderer diagnostics](https://doc.qt.io/qt-6/qtquick-visualcanvas-scenegraph-renderer.html#performance)
 and [debugging safety guidance](https://doc.qt.io/qt-6/qtquick-debugging.html#qml-debugging-infrastructure).
 
+### Actual shell session
+
+`session` defaults to **headless/software**, using the real checkout's
+compositor, daemon and `shell/shell.qml`, not the synthetic scene. It requires
+the development wrapper's actual systemd cgroup, not just an environment flag.
+Without that scope it refuses before starting UI. This keeps independently
+drained process groups inside the wrapper's owned cleanup boundary.
+
+The runner creates its own HOME, XDG/runtime directories, Wayland and daemon
+sockets, and private D-Bus session bus. That bus has no service-activation
+directories; system-bus access is unavailable. The ordinary application restart
+supervisor is disabled for this one-shot session. It launches each process
+once, disables application-scope escapes, and verifies scope/time-namespace
+identity and owned termination. This is state isolation, **not a filesystem or
+network security sandbox**, nor a representative full-service desktop.
+Unavailable PipeWire/network/power services can emit errors; raw logs and
+warning/error counts are retained, not discarded.
+
+Ten fixed actions cover synchronization, quiet idle, launcher open/close,
+quick-panel open/close, and daemon-owned stopwatch start/observation/reset.
+The controller checks state acknowledgments and normal visible-clock
+presentation updates. It does not synthesize host input or certify displayed
+pixels. Only the new shell receives QSG logging flags and
+`WHITEROSE_SHELL_TRACE=1`. Ordinary sessions have no `wr_trace` handler,
+diagnostic timers, or marker logging.
+
+Each producer (`bus`, `compositor`, `daemon`, `shell`) has a private `.log`
+and `.json`. The existing 1 MiB hard output cap, 1,024 read-record cap and
+256 KiB metadata cap apply **per producer**; the auxiliary-file guard is
+unchanged. Logs stream to disk so interruptions preserve a prefix. Collection
+requests stop at a 30-second session deadline; producer observers also have a
+35-second deadline. Preflight, filesystem I/O and cleanup may extend elapsed
+time. `capture.json` starts incomplete and contains the schema-2 session result,
+binary/source fingerprints, boot/time-namespace identity, and action records.
+Fingerprinting warms file caches: this is not a cold-start benchmark.
+
+Completion requires all actions and ordered markers, advancing clock readout,
+actual QSG timing lines, consistent clock anchors, no recognized fatal/QML
+runtime errors, expected process stops and verified cleanup. Early exit,
+truncation, cancellation or a guard stop is incomplete. `cleanup_verified`
+describes termination separately from workload/collection success; it does not
+turn an early exit into a passing run. Read-only readiness/status queries can
+repeat; state-changing actions never retry.
+
+`--backend nested` explicitly requests a new nested window, using the host
+Wayland socket only for that window. It preserves selected toolkit backend
+settings and never falls back to DRM or changes the installed compositor.
+**Nested collection is currently unqualified on the tested Mesa host:** its
+2,097,160-byte shader-cache index exceeds the unchanged 1 MiB auxiliary-file
+guard before shell capture begins. Those attempts remain incomplete. Do not
+raise the guard, disable shader caching, or present headless results as a
+passing GPU run. A suitable renderer-cache budget needs separate review.
+
 ### Clock and marker contract
 
 - `CLOCK_MONOTONIC` timestamps bracket the observer's pipe reads, with byte
   offsets into `qsg.log`. They **do not bracket log emission or frame execution**:
   output can wait in a pipe before a read begins.
-- Fixture markers 1/2/3 mean QML completion, animation-start request and quit
+- Synthetic-fixture markers 1/2/3 mean QML completion, animation-start request and quit
   request. Their IDs are scoped to this fixture; none means “first frame shown.”
 - QSG durations use the tool's internal timing origin and remain uncorrelated.
   Parent/child time-namespace identifiers are recorded when available; matching
   identifiers alone do not synchronize tool clocks or establish causality.
-- UTC creation time is metadata, not a timeline alignment anchor. No trace is
-  merged with daemon profiles, IPC counters or compositor histograms.
+- UTC creation time is metadata, not a timeline alignment anchor.
 
-Before a real cross-process timeline, add bounded transaction IDs propagated
-across the relevant endpoints and measured clock anchors/uncertainty for the
-same boot/time namespace. CPU preparation, GPU completion, KMS presentation and
-optical change must remain distinct. Frame gaps during a static fixture are not
-automatically missed deadlines; these probes set no hardware performance gate.
+Real-shell action IDs are sequential integers, capped at 32, and scoped to
+one session. The startup-only controller accepts a fixed action allowlist;
+duplicates, out-of-order IDs and overlapping commands are rejected without
+echoing arbitrary names. Matching IDs appear in controller records, QML
+received/applied markers, and acknowledgments. Clock actions also retain the
+native daemon request ID through the asynchronous reply callback.
+
+Each action has a parent `CLOCK_MONOTONIC` request→state-acknowledgment bracket,
+shell `Date.now()` receive/reply stamps (millisecond quantization), and parent
+`CLOCK_REALTIME` samples bracketed by monotonic reads. The collector intersects
+the coarse shell clock-offset envelopes and checks them against the parent
+wall/monotonic anchors. Inconsistent anchors fail collection. Bounds remain
+intervals, not invented point timestamps; control-process startup/polling adds
+uncertainty. Use an integer-preserving JSON reader for nanosecond fields.
+
+This correlates **control transactions**, not Qt render-thread execution.
+`Date.now()` is a step-prone wall clock, not a native QML monotonic clock.
+QSG's internal event origin is still uncalibrated; its output is not merged
+with action timestamps, Go traces, IPC counters or compositor histograms.
+No QSG frame is assigned to an action merely because its log line was read
+near that marker.
+
+CPU preparation, GPU completion, KMS presentation and optical change remain
+distinct. Frame gaps during idle are not automatically missed deadlines.
+These captures set no hardware performance gate and justify no speedup,
+tail-latency, power or eight-hour-stability claim.
 
 ## Validation
 
