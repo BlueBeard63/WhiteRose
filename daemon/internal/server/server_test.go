@@ -74,7 +74,7 @@ func (c *conn) do(req map[string]any) map[string]any {
 	return c.until(func(m map[string]any) bool { return m["reply"] == id })
 }
 
-func setup(t *testing.T) (*Server, string, calendar.Dirs) {
+func setup(t *testing.T, configure ...func(*Server)) (*Server, string, calendar.Dirs) {
 	root := t.TempDir()
 	st, err := store.Open(filepath.Join(root, "settings.db"))
 	if err != nil {
@@ -83,6 +83,9 @@ func setup(t *testing.T) (*Server, string, calendar.Dirs) {
 	t.Cleanup(func() { st.Close() })
 	d := calendar.Dirs{Config: filepath.Join(root, "c"), Data: filepath.Join(root, "d"), Cache: filepath.Join(root, "k"), Home: root}
 	s := &Server{Store: st, Secrets: &store.Resolver{Fallback: st.Fallback()}, Dirs: d}
+	for _, option := range configure {
+		option(s)
+	}
 	sock := filepath.Join(root, "d.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

@@ -293,7 +293,13 @@ func TestClocksIslandReopensAppAndTimerAlertsWithAppClosed(t *testing.T) {
 	bar := s.Bar()
 	s.Request("clocks_command", map[string]any{"action": "timer_add", "name": "Focus", "duration": 1500000})
 	entry := uitest.Named("Clocks: Focus").Role("push button")
-	bar.WaitFor(entry)
+	initial := bar.WaitFor(entry).Description
+	if !uitest.WaitUntil(func() bool {
+		node, found := bar.Find(entry)
+		return found && node.Description != initial
+	}) {
+		t.Fatal("visible timer readout stopped advancing")
+	}
 	clocksShellShot(t, s, bar, "island-timer")
 	bar.Click(entry)
 	app := s.WaitWindow("Clocks")

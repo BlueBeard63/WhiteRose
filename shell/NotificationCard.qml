@@ -22,7 +22,9 @@ Rectangle {
 
     // The age label refreshes once a minute.
     property real now: Date.now()
-    Timer { interval: 60000; running: true; repeat: true; onTriggered: root.now = Date.now() }
+    readonly property bool displayActive: visible && (root.Window.window?.visible ?? false)
+    onDisplayActiveChanged: if (displayActive) root.now = Date.now()
+    Timer { interval: 60000; running: root.displayActive; repeat: true; onTriggered: root.now = Date.now() }
 
     Timer {
         running: root.timeout > 0 && !mouse.containsMouse && !closeBtn.hovered

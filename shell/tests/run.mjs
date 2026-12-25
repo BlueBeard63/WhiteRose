@@ -15,8 +15,8 @@ function load(file, names, deps = {}) {
 }
 const Calc = load("Calc.js", ["evaluate", "calculate"]);
 const CalcInput = load("../apps/calculator/qml/Input.js", ["operandRange", "transform", "keys"]);
-const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle"]);
-const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
+const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle", "idleInterval"]);
+const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "parseCommands", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
 const DragData = load("DragData.js", ["fileUri", "forFiles", "forEntry"]);
 const QS = load("QuickSettings.js", ["uptime", "duration", "batteryLine", "nightLightUntil", "nextProfile", "profileName", "initials", "displayName"]);
 const N = load("Notifications.js", ["ago", "shouldPopup", "popupTimeout", "buttons", "hasDefault", "iconKind", "themedImageName", "rememberApp"]);
@@ -50,11 +50,23 @@ const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays"
 const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
 const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
 const DriveRequests = load("../apps/files/qml/DriveRequests.js", ["finish", "canOpen"]);
+const TraceProtocol = load("TraceProtocol.js", ["accepts"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
+
+test("shell trace commands are bounded, sequential and code-owned", () => {
+    assert.equal(TraceProtocol.accepts(1, "launcher_open", 0, false), true);
+    for (const [id, action, last, busy] of [
+        [0, "sync", 0, false], [33, "sync", 32, false], [1.5, "sync", 0, false],
+        [1, "sync", 1, false], [3, "sync", 1, false], [2, "sync", 1, true],
+        [1, "PRIVATE_REQUEST", 0, false], [1, "__proto__", 0, false]
+    ]) assert.equal(TraceProtocol.accepts(id, action, last, busy), false);
+    const entry = readFileSync(join(here, "..", "shell.qml"), "utf8");
+    assert.match(entry, /LazyLoader\s*\{\s*active: Quickshell\.env\("WHITEROSE_SHELL_TRACE"\) === "1"\s*TraceController \{\}/);
+});
 
 test("a critical memory warning sends people to Task Manager, not to a close action", () => {
     const text = Mem.warningText({ app: { reason: "growing" } }, "Firefox");
@@ -121,6 +133,27 @@ test("idle clocks prioritise alerts then earliest timer, stopwatch and alarm", (
     state.stopwatch.running = false;
     state.alarms[0].enabled = false; state.alarms[0].snooze = 300000;
     assert.equal(Clocks.idle(state,0).view, "alarms");
+});
+test("clock presentation sleeps without viewers or while showing static state", () => {
+    const state = { timers:[], alarms:[], alerts:[], stopwatch:{running:false} };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0);
+    state.stopwatch.running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0, "a hidden readout must not poll");
+    assert.equal(Clocks.idleInterval(state, 0, 2), 1000, "multiple viewers share one cadence");
+    state.alerts = [{kind:"alarm"}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "alerts are daemon-driven static labels");
+    state.alerts = []; state.stopwatch.running = false;
+    state.timers = [{running:false, remaining:10000, duration:20000}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "paused values do not tick");
+    state.timers[0].running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 1), 1000);
+});
+test("visible alarm countdowns wake at their next displayed minute, not every second", () => {
+    const state = { timers:[], alarms:[{enabled:true,next:125000}], alerts:[] };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 5000);
+    assert.equal(Clocks.idleInterval(state, 5000, 1), 60000);
+    assert.equal(Clocks.idleInterval(state, 125000, 1), 0, "the daemon publishes expiry");
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0);
 });
 
 // ---- Task manager ------------------------------------------------------
@@ -200,6 +233,49 @@ test("not calculations", () => {
 });
 
 // ---- Search ------------------------------------------------------------
+test("command parsing keeps the existing blank/dot-name policy without trimming", () => {
+    for (const text of ["", "\n", ".\n..\n.hidden\n", "echo\nfish\n",
+        "\n.hidden\necho\n\nfish", "b\na\na\n .visible\n\tname\nécho\n工具\nx\r\n--flag\n"]) {
+        assert.deepEqual(Search.parseCommands(text), text.split("\n").filter(c => c !== "" && !c.startsWith(".")));
+    }
+    const config = readFileSync(join(here, "..", "LauncherConfig.qml"), "utf8");
+    assert.match(config, /onStreamFinished: root\.commands = Search\.parseCommands\(text\)/);
+    assert.match(config, /Component\.onCompleted: scanCommands\(\)/, "keep the initial scan, including All's exact command matches");
+});
+test("command parsing compacts the one split array instead of allocating a filter result", () => {
+    const names = ["", "alpha", ".hidden", "beta", "", "gamma", ""];
+    let splits = 0;
+    const text = { split(separator) {
+        assert.equal(separator, "\n");
+        splits++;
+        return names;
+    } };
+    assert.equal(Search.parseCommands(text), names);
+    assert.equal(splits, 1);
+    assert.deepEqual(names, ["alpha", "beta", "gamma"]);
+});
+test("large generated command inventories match the previous parser exactly", () => {
+    const names = Array.from({ length: 8192 }, (_, i) =>
+        i % 13 === 0 ? "" : i % 7 === 0 ? `.hidden-${i}` : i % 5 === 0 ? `tool ${i}` : `tool-${i % 4096}`);
+    const text = names.join("\n");
+    assert.deepEqual(Search.parseCommands(text), names.filter(c => c !== "" && !c.startsWith(".")));
+});
+test("unloaded island views ignore animated geometry while selected/fading views stay centred", () => {
+    const island = readFileSync(join(here, "..", "Island.qml"), "utf8");
+    const view = island.slice(island.indexOf("component View: Loader {"), island.indexOf("// ---- keyboard"));
+    assert.match(view, /active: selected \|\| opacity > 0/, "keep loaded until fade-out ends");
+    const expression = view.match(/^\s*x:\s*(.+)$/m)?.[1];
+    assert.ok(expression, "test the actual inline loader's position binding");
+    const position = new Function("view", `with (view) { return (${expression}); }`);
+    const unloaded = { active: false, get parent() { throw Error("inactive parent geometry read"); },
+        get width() { throw Error("inactive view geometry read"); } };
+    assert.equal(position(unloaded), 0);
+    const visible = { active: true, parent: { width: 640 }, width: 160 };
+    assert.equal(position(visible), 240);
+    visible.parent.width = 730;
+    visible.width = 190;
+    assert.equal(position(visible), 270, "active/fading geometry stays reactive");
+});
 test("scientific functions and angle modes share the calculator engine", () => {
     assert.equal(Calc.calculate("sin(30)+2^3", { angle: "deg" }).result, "8.5");
     assert.equal(Calc.calculate("asin(0.5)", { angle: "deg" }).result, "30");

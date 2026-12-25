@@ -8,11 +8,15 @@ Singleton {
     id: root
     readonly property var state: Daemon.clocks
     property real now: Date.now()
+    property int viewers: 0
+    function watch() { viewers++; root.now = Date.now() }
+    function unwatch() { viewers = Math.max(0, viewers - 1) }
     readonly property var readout: Format.idle(state, now)
     onStateChanged: root.now = Date.now()
     Timer {
-        running: root.readout !== null
-        interval: 1000; repeat: true
+        readonly property int wanted: Format.idleInterval(root.state, root.now, root.viewers)
+        running: wanted > 0
+        interval: Math.max(16, wanted); repeat: true
         onTriggered: root.now = Date.now()
     }
     function open(view) {

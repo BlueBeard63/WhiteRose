@@ -4,6 +4,12 @@ import QtQuick
 import Quickshell
 
 ShellRoot {
+    // No trace controller, subscriptions or diagnostic clock reads by default.
+    LazyLoader {
+        active: Quickshell.env("WHITEROSE_SHELL_TRACE") === "1"
+        TraceController {}
+    }
+
     // The wallpaper, behind everything.
     Background {}
 

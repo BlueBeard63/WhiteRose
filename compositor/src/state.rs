@@ -124,6 +124,9 @@ pub struct WhiteRose {
 
     /// Wakes the backend to draw a frame. None in the compositor tests.
     pub redraw: Option<Ping>,
+    /// Allocated only for opt-in DRM timing; normal frames read no extra clock.
+    pub frame_stats_requests: Option<crate::frame_stats::Requests>,
+    pub frame_stats_read: Option<Box<dyn Fn() -> Vec<crate::frame_stats::Report>>>,
     /// The backend draws the screen, so it can be captured (screenshots).
     /// Not headless: it draws nothing.
     pub can_capture: bool,
@@ -325,6 +328,8 @@ impl WhiteRose {
             swallowed: Vec::new(),
             logo_tap_pending: false,
             redraw: None,
+            frame_stats_requests: None,
+            frame_stats_read: None,
             can_capture: false,
             dmabuf_importer: None,
             dmabuf_global: None,
@@ -469,6 +474,9 @@ impl WhiteRose {
     /// Asks the backend for a frame. Called whenever something visible changes;
     /// an idle desktop draws nothing.
     pub fn schedule_redraw(&self) {
+        if let Some(timing) = &self.frame_stats_requests {
+            timing.request();
+        }
         if let Some(ping) = &self.redraw {
             ping.ping();
         }

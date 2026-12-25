@@ -4,3 +4,5 @@
 /compositor/target/
 /apps/target/
 .qmlls.ini
+/scripts/**/__pycache__/
+/.agent-notes/

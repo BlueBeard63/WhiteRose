@@ -101,6 +101,7 @@ struct Screen {
     callbacks_armed: bool,
     /// A frame for an animation is on its way on a timer.
     tick_armed: bool,
+    timing: Option<crate::frame_stats::Frames>,
 }
 
 pub struct Backend {
@@ -120,6 +121,7 @@ pub struct Backend {
     /// modes while another console had the screens, say): tried again on
     /// every scan, as the scanner won't report them twice.
     waiting: Vec<(connector::Handle, crtc::Handle)>,
+    timing: bool,
 }
 
 type Shared = Rc<RefCell<Backend>>;
@@ -152,8 +154,14 @@ pub fn init_drm(
 
     // vblanks: the frame is on screen; draw the next if something changed.
     let b = backend.clone();
-    event_loop.handle().insert_source(drm_notifier, move |event, _, state| match event {
-        DrmEvent::VBlank(crtc) => vblank(&b, state, crtc),
+    event_loop.handle().insert_source(drm_notifier, move |event, metadata, state| match event {
+        DrmEvent::VBlank(crtc) => {
+            let flip = metadata.and_then(|m| match m.time {
+                smithay::backend::drm::DrmEventTime::Monotonic(at) => Some(at),
+                _ => None,
+            });
+            vblank(&b, state, crtc, flip)
+        }
         DrmEvent::Error(err) => tracing::warn!(?err, "DRM error"),
     })?;
 
@@ -179,6 +187,9 @@ pub fn init_drm(
             b.manager.pause();
             for s in b.screens.values_mut() {
                 s.pending = false;
+                if let Some(timing) = &mut s.timing {
+                    timing.restart(crate::frame_stats::now());
+                }
             }
         }
         SessionEvent::ActivateSession => {
@@ -230,6 +241,19 @@ pub fn init_drm(
     event_loop.handle().insert_source(ping_source, move |_, _, state| redraw_all(&b, state))?;
     state.redraw = Some(ping);
     state.can_capture = true;
+    if backend.borrow().timing {
+        state.frame_stats_requests = Some(Default::default());
+        let b = backend.clone();
+        state.frame_stats_read = Some(Box::new(move || {
+            let at = crate::frame_stats::now();
+            b.borrow()
+                .screens
+                .values()
+                .filter_map(|s| s.timing.as_ref().map(|t| t.snapshot(&s.connector_name, at)))
+                .collect()
+        }));
+        tracing::info!("frame timing enabled (observational only)");
+    }
 
     // Ctrl+Alt+Fn.
     let b = backend.clone();
@@ -293,6 +317,7 @@ fn open_gpu(
         screens: HashMap::new(),
         cursors: Cursors::new(&cursor.0, cursor.1),
         active: true,
+        timing: std::env::var("WHITEROSE_FRAME_STATS").as_deref() == Ok("1"),
     };
     Ok((backend, notifier))
 }
@@ -466,6 +491,7 @@ fn connected(backend: &Shared, state: &mut WhiteRose, conn: &connector::Info, cr
         None => (String::new(), name.clone()),
     };
     let gamma_size = dev.get_crtc(crtc).map(|c| c.gamma_length() as usize).unwrap_or(0);
+    let timing = b.timing.then(|| crate::frame_stats::Frames::new(crate::frame_stats::now()));
     drop(b);
 
     tracing::info!(connector = name, make, model, "screen connected");
@@ -515,6 +541,7 @@ fn connected(backend: &Shared, state: &mut WhiteRose, conn: &connector::Info, cr
         gamma_size,
         callbacks_armed: false,
         tick_armed: false,
+        timing,
     })
 }
 
@@ -548,6 +575,13 @@ fn find_mode(
 }
 
 fn redraw_all(backend: &Shared, state: &mut WhiteRose) {
+    if let Some(at) = state.frame_stats_requests.as_ref().and_then(|r| r.take()) {
+        for screen in backend.borrow_mut().screens.values_mut() {
+            if let Some(timing) = screen.timing.as_mut().filter(|_| screen.lit) {
+                timing.request(at);
+            }
+        }
+    }
     let crtcs: Vec<crtc::Handle> = backend.borrow().screens.keys().copied().collect();
     for crtc in crtcs {
         draw(backend, state, crtc);
@@ -559,10 +593,15 @@ fn redraw_all(backend: &Shared, state: &mut WhiteRose) {
     }
 }
 
-fn vblank(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle) {
+fn vblank(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle, flip: Option<Duration>) {
     let again = {
         let mut b = backend.borrow_mut();
         let Some(s) = b.screens.get_mut(&crtc) else { return };
+        if let Some(timing) = &mut s.timing {
+            let at = crate::frame_stats::now();
+            timing.presented(flip, at);
+            timing.maybe_log(&s.connector_name, at);
+        }
         if let Some(surface) = s.surface.as_mut() {
             if let Err(err) = surface.frame_submitted() {
                 tracing::warn!(?err, "frame_submitted");
@@ -602,6 +641,9 @@ fn draw(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle) {
                 tracing::warn!(?err, "couldn't turn the screen off");
             }
             s.lit = false;
+            if let Some(timing) = &mut s.timing {
+                timing.restart(crate::frame_stats::now());
+            }
         }
         return;
     }
@@ -617,6 +659,9 @@ fn draw(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle) {
             Ok(()) => {
                 tracing::info!(connector = s.connector_name, mode = ?WlMode::from(m), "mode changed");
                 s.mode = m;
+                if let Some(timing) = &mut s.timing {
+                    timing.restart(crate::frame_stats::now());
+                }
                 s.output.change_current_state(Some(WlMode::from(m)), None, None, None);
                 layer_map_for_output(&s.output).arrange();
                 drop(guard);
@@ -654,6 +699,7 @@ fn draw(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle) {
     }
 
     // The frame.
+    let timing_started = s.timing.as_mut().map(|t| t.start(crate::frame_stats::now()));
     let output = s.output.clone();
     let scale = output.current_scale().fractional_scale();
     let geo = state.space.output_geometry(&output);
@@ -666,21 +712,39 @@ fn draw(backend: &Shared, state: &mut WhiteRose, crtc: crtc::Handle) {
         _ => Vec::new(),
     };
     let (elements, clear) = render::output_elements(&mut b.renderer, &output, state, front);
+    let mut queued_at = None;
+    let mut failed = false;
     let queued = match surface.render_frame(&mut b.renderer, &elements, clear, FrameFlags::DEFAULT) {
-        Ok(r) if !r.is_empty => match surface.queue_frame(()) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!(?err, "queue_frame failed");
-                false
+        Ok(r) if !r.is_empty => {
+            // Stamp before the ioctl: a flip can complete before it returns.
+            queued_at = timing_started.map(|_| crate::frame_stats::now());
+            match surface.queue_frame(()) {
+                Ok(()) => true,
+                Err(err) => {
+                    failed = true;
+                    tracing::warn!(?err, "queue_frame failed");
+                    false
+                }
             }
-        },
+        }
         Ok(_) => false,
         Err(err) => {
+            failed = true;
             tracing::warn!(?err, "render failed");
             false
         }
     };
     s.pending = queued;
+    if let (Some(timing), Some(started)) = (&mut s.timing, timing_started) {
+        if let Some(at) = queued_at.filter(|_| queued) {
+            let refresh = output.current_mode().map_or(60_000, |m| m.refresh);
+            timing.queued(started, at, refresh, surface.with_compositor(|c| c.vrr_enabled()));
+        } else if failed {
+            timing.failed();
+        } else {
+            timing.empty();
+        }
+    }
     let refresh = s.mode.vrefresh().max(1);
     // Something moving (anim.rs), or the pointer bigger than usual (shake
     // to find): a frame each refresh until it stops. After a queued frame

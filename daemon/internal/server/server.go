@@ -23,9 +23,11 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -44,6 +46,8 @@ type Server struct {
 	// Extra requests, by op name (battery details, ...), kept out of this
 	// package so it doesn't depend on every subsystem.
 	Ops map[string]func(Request) (any, error)
+	// Optional bounded diagnostics; set once before Serve.
+	Stats *Stats
 
 	mu      sync.Mutex
 	clients map[*client]struct{}
@@ -52,26 +56,44 @@ type Server struct {
 }
 
 type client struct {
-	conn net.Conn
-	out  chan []byte // never closed: senders may still hold the client
-	done chan struct{}
-	once sync.Once
+	conn   net.Conn
+	out    chan packet // never closed: senders may still hold the client
+	done   chan struct{}
+	sendMu sync.Mutex
+	stats  *Stats
 }
 
 func (c *client) close() {
-	c.once.Do(func() {
-		close(c.done)
+	c.sendMu.Lock()
+	closed := c.closeLocked(false)
+	c.sendMu.Unlock()
+	if closed && c.conn != nil {
 		c.conn.Close()
-	})
+	}
+}
+
+// sendMu keeps the first queue-full decision and its close reason together.
+// Later senders cannot enqueue between that decision and closing done.
+func (c *client) closeLocked(slow bool) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+		close(c.done)
+		c.stats.disconnected(slow)
+		return true
+	}
 }
 
 // send queues a line; a client too slow to keep up is dropped (it reconnects
 // and gets everything again) rather than holding up the daemon.
-func (c *client) send(line []byte) {
-	select {
-	case c.out <- line:
-	default:
-		c.close()
+func (c *client) send(line []byte, kind messageKind) {
+	c.sendMu.Lock()
+	result := c.stats.enqueue(c.out, c.done, packet{line: line, kind: kind})
+	closed := result == queueFull && c.closeLocked(true)
+	c.sendMu.Unlock()
+	if closed && c.conn != nil {
+		c.conn.Close()
 	}
 }
 
@@ -112,25 +134,43 @@ func (s *Server) Serve(ln net.Listener) error {
 // Broadcast sends an event to every client.
 func (s *Server) Broadcast(v any) {
 	b := line(v)
+	kind := messageEvent
+	if s.Stats != nil {
+		kind = classifyEvent(v)
+	}
+	s.Stats.published(kind, len(b))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for c := range s.clients {
-		c.send(b)
+		c.send(b, kind)
 	}
 }
 
-// SetTopic pushes a subsystem snapshot and replays it on each new connection.
+// SetTopic pushes a changed subsystem snapshot and replays it on each new connection.
 // Registration and replay share the same lock, so reconnects can't miss a change.
+// Repeated commands/events belong in Broadcast, not this state cache.
 func (s *Server) SetTopic(name string, value any) {
-	b := line(map[string]any{"event": name, "state": value})
+	b, err := json.Marshal(map[string]any{"event": name, "state": value})
+	if err != nil {
+		s.Stats.change(true, changeInvalid)
+		return // Keep the last valid snapshot; don't cache a serialization error.
+	}
+	b = append(b, '\n')
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.topics == nil {
 		s.topics = map[string]json.RawMessage{}
 	}
-	s.topics[name] = append(json.RawMessage(nil), b...)
+	if bytes.Equal(b, s.topics[name]) {
+		s.Stats.change(true, changeUnchanged)
+		return
+	}
+	kind := classifyTopic(name)
+	s.Stats.change(true, changeChanged)
+	s.Stats.published(kind, len(b))
+	s.topics[name] = b
 	for c := range s.clients {
-		c.send(b)
+		c.send(b, kind)
 	}
 }
 
@@ -138,6 +178,7 @@ func (s *Server) SetTopic(name string, value any) {
 func (s *Server) SetState(v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
+		s.Stats.change(false, changeInvalid)
 		return
 	}
 	var m map[string]any
@@ -148,30 +189,41 @@ func (s *Server) SetState(v any) {
 	m["event"] = "state"
 	b, _ = json.Marshal(m)
 	s.mu.Lock()
-	same := string(b) == string(s.state)
+	defer s.mu.Unlock()
+	if bytes.Equal(b, s.state) {
+		s.Stats.change(false, changeUnchanged)
+		return
+	}
+	s.Stats.change(false, changeChanged)
 	s.state = b
-	s.mu.Unlock()
-	if !same {
-		s.Broadcast(json.RawMessage(b))
+	// Cache and publication must have one order, including concurrent producers.
+	// Queueing is non-blocking; this doesn't perform socket writes under the lock.
+	b = append(append([]byte(nil), b...), '\n')
+	s.Stats.published(messageState, len(b))
+	for c := range s.clients {
+		c.send(b, messageState)
 	}
 }
 
 const maxLine = 4 << 20
 
 func (s *Server) serveClient(conn net.Conn) {
-	c := &client{conn: conn, out: make(chan []byte, 256), done: make(chan struct{})}
+	c := &client{conn: conn, out: make(chan packet, 256), done: make(chan struct{}), stats: s.Stats}
+	c.stats.connected()
+	defer c.close()
 	all, err := s.Store.All()
 	if err != nil {
-		conn.Close()
 		return
 	}
-	c.out <- line(map[string]any{"event": "settings", "values": all})
+	initial := line(map[string]any{"event": "settings", "values": all})
+	s.Stats.published(messageSettings, len(initial))
+	c.send(initial, messageSettings)
 	s.mu.Lock()
 	if s.state != nil {
-		c.out <- append(append([]byte(nil), s.state...), '\n')
+		c.send(append(append([]byte(nil), s.state...), '\n'), messageState)
 	}
-	for _, topic := range s.topics {
-		c.out <- append([]byte(nil), topic...)
+	for name, topic := range s.topics {
+		c.send(append([]byte(nil), topic...), classifyTopic(name))
 	}
 	s.clients[c] = struct{}{}
 	s.mu.Unlock()
@@ -179,25 +231,15 @@ func (s *Server) serveClient(conn net.Conn) {
 		s.mu.Lock()
 		delete(s.clients, c)
 		s.mu.Unlock()
-		c.close()
 	}()
 
-	go func() {
-		for {
-			select {
-			case <-c.done:
-				return
-			case b := <-c.out:
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				if _, err := conn.Write(b); err != nil {
-					c.close()
-					return
-				}
-			}
-		}
-	}()
+	go c.write()
 
-	sc := bufio.NewScanner(conn)
+	var reader io.Reader = conn
+	if s.Stats != nil {
+		reader = statsReader{Reader: conn, stats: s.Stats}
+	}
+	sc := bufio.NewScanner(reader)
 	sc.Buffer(make([]byte, 64*1024), maxLine)
 	for sc.Scan() {
 		if strings.TrimSpace(sc.Text()) == "" {
@@ -205,26 +247,59 @@ func (s *Server) serveClient(conn net.Conn) {
 		}
 		var req Request
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-			c.send(line(map[string]any{"error": "bad request: " + err.Error()}))
+			s.Stats.received(requestInvalid, len(sc.Bytes()))
+			s.Stats.failedRequest(requestInvalid)
+			reply := line(map[string]any{"error": "bad request: " + err.Error()})
+			s.Stats.published(messageError, len(reply))
+			c.send(reply, messageError)
 			continue
 		}
+		_, slow := s.Ops[req.Op]
+		kind := requestUnknown
+		if s.Stats != nil {
+			kind = classifyRequest(req.Op, slow)
+		}
+		s.Stats.received(kind, len(sc.Bytes()))
 		answer := func() {
 			value, err := s.Handle(req)
 			reply := map[string]any{"reply": req.ID}
 			if err != nil {
 				reply["error"] = err.Error()
+				s.Stats.failedRequest(kind)
 			} else if value != nil {
 				reply["value"] = value
 			}
-			c.send(line(reply))
+			encoded := line(reply)
+			s.Stats.published(messageReply, len(encoded))
+			c.send(encoded, messageReply)
 		}
 		// Extra ops can be slow (a polkit password prompt, a D-Bus call):
 		// they answer when done, without holding up this client's other
 		// requests. Settings requests stay in order.
-		if _, slow := s.Ops[req.Op]; slow {
+		if slow {
 			go answer()
 		} else {
 			answer()
+		}
+	}
+	if sc.Err() != nil {
+		s.Stats.update(func() { s.Stats.add(&s.Stats.data.ReadErrors, 1) })
+	}
+}
+
+func (c *client) write() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case p := <-c.out:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			n, err := c.conn.Write(p.line)
+			c.stats.written(p, n, err)
+			if err != nil || n != len(p.line) {
+				c.close()
+				return
+			}
 		}
 	}
 }

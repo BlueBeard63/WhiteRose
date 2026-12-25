@@ -151,6 +151,11 @@ pub enum Event {
     },
     /// Acknowledges file-picker registration to its own connection only.
     FilePickerReady,
+    /// Explicit opt-in diagnostic reply, sent only to the requesting client.
+    FrameStats {
+        enabled: bool,
+        outputs: Vec<crate::frame_stats::Report>,
+    },
 }
 
 /// The window menu, open: the window's id and where the menu goes.
@@ -267,6 +272,8 @@ pub struct LayerInfo {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
+    /// Read-only cumulative DRM timing; never enables instrumentation.
+    FrameStats,
     /// Switch to workspace `n` (1-based).
     Workspace {
         n: u8,
@@ -473,7 +480,7 @@ impl Request {
             Request::WindowsList => Action::Shell(ShellRequest::WindowsList),
             Request::SnapPicker { under_pointer } => Action::SnapPicker(under_pointer),
             Request::Overview { open } => Action::Overview(Some(open)),
-            Request::PauseShortcuts { .. } | Request::FilePicker { .. } => {
+            Request::PauseShortcuts { .. } | Request::FilePicker { .. } | Request::FrameStats => {
                 unreachable!("handled per client in ipc_request")
             }
         }
@@ -667,6 +674,7 @@ impl Server {
                 self.broadcast(&event);
                 return;
             }
+            Event::FrameStats { .. } => return, // Only an explicit per-client reply.
         };
         if slot.as_ref() != Some(&event) {
             *slot = Some(event.clone());
@@ -788,6 +796,13 @@ impl WhiteRose {
             self.reconcile_workspaces();
         }
         match request {
+            Ok(Request::FrameStats) => {
+                let outputs = self.frame_stats_read.as_ref().map(|read| read());
+                let event = Event::FrameStats { enabled: outputs.is_some(), outputs: outputs.unwrap_or_default() };
+                if let Some(server) = self.ipc.as_mut() {
+                    server.send(id, &event);
+                }
+            }
             Ok(Request::MoveWindow { n, slot, ref activity, .. })
                 if slot.is_some_and(|slot| {
                     n.checked_sub(1).and_then(|ws| self.workspaces.slot(usize::from(ws))).map(|s| s + 1)

@@ -14,9 +14,48 @@
 
 name: WhiteRose
 repo: BlueBeard63/WhiteRose
-version: 0.4.0-alpha.8
+version: 0.4.0-alpha.9
 
 releases:
+  - version: 0.4.0-alpha.9
+    date: 2026-12-24
+    title: Quieter background work and safer performance diagnostics (alpha)
+    summary: >-
+      This alpha removes unnecessary shell and daemon work, makes local
+      development jobs share a bounded resource budget, and adds opt-in tools
+      for investigating responsiveness and retained memory.
+    added:
+      - "Developer diagnostics: opt-in bounded compositor frame timing, daemon profiling and private shell/QML traces. Profiling stays off in normal sessions"
+      - "Private daily-use, overnight and Office-retention benchmark tools with generated fixtures, memory breakdowns, explicit stop conditions and independent supervision"
+      - "An experimental startup-only Office allocator probe with PID-addressed Unix transport, verified process identity and four bounded snapshots"
+    changed:
+      - "Hidden clock and notification presentation avoids unnecessary updates while visible clocks, alarms and notification behavior remain active"
+      - "The daemon avoids redundant state broadcasts while preserving initial state delivery and event ordering"
+      - "Launcher command filtering uses fewer intermediate allocations without changing the command inventory or matching behavior"
+      - "Unloaded island views no longer track animated centering geometry; selected and fading-out views keep their existing positioning and lifetime"
+      - "Routine local build, test and UI-test commands share a default two-worker CPU and I/O budget instead of competing without bounds"
+    fixed:
+      - "Office benchmark failures retain protocol, action-stage and process-exit evidence; cleanup keeps owned process-group leaders reserved until signalling is complete"
+      - "The optional allocator probe connects once to the contained, ready Office server rather than accepting an obsolete startup connection"
+      - "Frame-stat snapshots avoid the lazy-evaluation pattern rejected by newer Rust Clippy while keeping unobserved deadline ratios unavailable, not zero"
+      - "Container CI jobs trust only their mounted checkout before running project commands, avoiding Git ownership errors"
+    notes: |
+      These are targeted work reductions and diagnostic tools, not a completed
+      performance overhaul. Diagnostics and benchmarks must be started
+      explicitly; installing this release does not start a study or change
+      application preferences, compositor scheduling, kernel, swap or power
+      policy.
+
+      Short headless/nested shell captures and a bounded Office allocator smoke
+      check passed. Retained LibreOffice anonymous memory and native-thread
+      growth remain under investigation; this release does not claim a
+      LibreOffice leak fix. A mixed-app overnight study stopped at its memory
+      pressure guard and remains incomplete, not an eight-hour stability pass.
+      Physical-display timing, sustained stability and comparative power
+      qualification remain separate work. Benchmark limits and stop conditions
+      are unchanged.
+    contributors: [BlueBeard63]
+
   - version: 0.4.0-alpha.8
     date: 2026-12-20
     title: Lock screen and Overview fixes (alpha)

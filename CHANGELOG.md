@@ -2,6 +2,48 @@
 
 Every WhiteRose release, newest first. Written from `project.yaml` by `make changelog`; edit that, not this.
 
+## 0.4.0-alpha.9 · Quieter background work and safer performance diagnostics (alpha) (2026-12-24)
+
+This alpha removes unnecessary shell and daemon work, makes local development jobs share a bounded resource budget, and adds opt-in tools for investigating responsiveness and retained memory.
+
+### Added
+
+- Developer diagnostics: opt-in bounded compositor frame timing, daemon profiling and private shell/QML traces. Profiling stays off in normal sessions
+- Private daily-use, overnight and Office-retention benchmark tools with generated fixtures, memory breakdowns, explicit stop conditions and independent supervision
+- An experimental startup-only Office allocator probe with PID-addressed Unix transport, verified process identity and four bounded snapshots
+
+### Changed
+
+- Hidden clock and notification presentation avoids unnecessary updates while visible clocks, alarms and notification behavior remain active
+- The daemon avoids redundant state broadcasts while preserving initial state delivery and event ordering
+- Launcher command filtering uses fewer intermediate allocations without changing the command inventory or matching behavior
+- Unloaded island views no longer track animated centering geometry; selected and fading-out views keep their existing positioning and lifetime
+- Routine local build, test and UI-test commands share a default two-worker CPU and I/O budget instead of competing without bounds
+
+### Fixed
+
+- Office benchmark failures retain protocol, action-stage and process-exit evidence; cleanup keeps owned process-group leaders reserved until signalling is complete
+- The optional allocator probe connects once to the contained, ready Office server rather than accepting an obsolete startup connection
+- Frame-stat snapshot calculation passes the newer Rust Clippy check while leaving unobserved deadline ratios unavailable, not zero
+- Container CI jobs trust only their mounted checkout before running project commands, avoiding Git ownership errors
+
+These are targeted work reductions and diagnostic tools, not a completed
+performance overhaul. Diagnostics and benchmarks must be started
+explicitly; installing this release does not start a study or change
+application preferences, compositor scheduling, kernel, swap or power
+policy.
+
+Short headless/nested shell captures and a bounded Office allocator smoke
+check passed. Retained LibreOffice anonymous memory and native-thread
+growth remain under investigation; this release does not claim a
+LibreOffice leak fix. A mixed-app overnight study stopped at its memory
+pressure guard and remains incomplete, not an eight-hour stability pass.
+Physical-display timing, sustained stability and comparative power
+qualification remain separate work. Benchmark limits and stop conditions
+are unchanged.
+
+Contributors: @BlueBeard63
+
 ## 0.4.0-alpha.8 · Lock screen and Overview fixes (alpha) (2026-12-20)
 
 This follow-up to alpha.7 fixes overlapping lock-screen controls, restores the frosted wallpaper, and tucks the idle island into the bar in Overview.

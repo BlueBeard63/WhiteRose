@@ -39,6 +39,8 @@ jobs:
             libxkbcommon-dev libwayland-dev libegl-dev libgles-dev libudev-dev libseat-dev libinput-dev libgbm-dev libdrm-dev \
             qt6-base-dev qt6-declarative-dev qmake6
       - uses: actions/checkout@v4
+      # The container runs as root, but the mounted checkout has another owner.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

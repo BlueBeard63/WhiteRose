@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""One foreground development job at a time, shared by this repo's worktrees."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def positive(value):
+    number = int(value)
+    if not 1 <= number <= 1024:
+        raise argparse.ArgumentTypeError("jobs must be between 1 and 1024")
+    return number
+
+
+def job_environment(jobs, unrestricted=False):
+    env = os.environ.copy()
+    # A recursive Make must not acquire the lock again. Unrestricted is an
+    # explicit benchmark/CI escape hatch, not a second, unbounded scheduler.
+    env["WHITEROSE_DEV_WRAPPED"] = "1"
+    if unrestricted:
+        env["WHITEROSE_DEV_BUDGET"] = json.dumps({"mode": "unrestricted"})
+    else:
+        env["WHITEROSE_DEV_JOB_ACTIVE"] = "1"
+        env["CARGO_BUILD_JOBS"] = str(jobs)
+        env["GOMAXPROCS"] = str(jobs)
+        env["RUST_TEST_THREADS"] = str(jobs)
+        env["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs)
+        env["CTEST_PARALLEL_LEVEL"] = str(jobs)
+        flags = shlex.split(env.get("GOFLAGS", ""))
+        # Keep unrelated flags (tags, module policy, etc.), replacing only -p.
+        out, skip = [], False
+        for flag in flags:
+            if skip:
+                skip = False
+            elif flag == "-p":
+                skip = True
+            elif not flag.startswith("-p="):
+                out.append(flag)
+        env["GOFLAGS"] = shlex.join(out + [f"-p={jobs}"])
+    return env
+
+
+def common_dir():
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        check=True, text=True, stdout=subprocess.PIPE,
+    )
+    return Path(result.stdout.strip())
+
+
+def manager_available():
+    if not shutil.which("systemd-run") or not shutil.which("systemctl"):
+        return False
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def command_line(command, jobs, scoped, unit, memory_max_mib=None, runtime_max_seconds=None):
+    prefix = []
+    if scoped:
+        prefix += [
+            "systemd-run", "--user", "--scope", "--quiet", "--collect",
+            f"--unit={unit}", "--slice=background.slice",
+            "--property=CPUWeight=25", "--property=IOWeight=25",
+            f"--property=CPUQuota={jobs * 100}%",
+        ]
+        if memory_max_mib is not None:
+            prefix += [f"--property=MemoryMax={memory_max_mib}M", "--property=MemorySwapMax=0",
+                       "--property=TasksMax=256"]
+        if runtime_max_seconds is not None:
+            prefix += [f"--property=RuntimeMaxSec={runtime_max_seconds}"]
+        prefix += ["--"]
+    if shutil.which("nice"):
+        prefix += ["nice", "-n", "10"]
+    if shutil.which("ionice"):
+        prefix += ["ionice", "-c", "2", "-n", "7"]
+    return prefix + command
+
+
+def dry_make():
+    flags = os.environ.get("MAKEFLAGS", "").split()
+    return bool(flags and not flags[0].startswith("--") and "n" in flags[0].lstrip("-"))
+
+
+def run(command, env, scoped=False, unit=""):
+    child = None
+    interrupted = [None]
+
+    def forward(signum, _):
+        interrupted[0] = signum
+        if child is not None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    previous = {s: signal.signal(s, forward) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        child = subprocess.Popen(command, env=env, start_new_session=True)
+        while child.poll() is None:
+            try:
+                code = child.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                if interrupted[0] is not None:
+                    # A stubborn job must not retain the shared budget forever.
+                    try:
+                        code = child.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        code = child.wait()
+                else:
+                    continue
+            break
+        else:
+            code = child.returncode
+        return 128 + interrupted[0] if interrupted[0] else (code if code >= 0 else 128 - code)
+    finally:
+        # Only this wrapper's newly created process group/unit is touched.
+        # Foreground jobs must not leave detached workers consuming the budget.
+        if scoped and child is not None:
+            subprocess.run(
+                ["systemctl", "--user", "stop", unit],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        elif child is not None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                time.sleep(0.05)
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jobs", type=positive, default=2)
+    parser.add_argument("--scope", choices=("auto", "never", "required"), default="auto")
+    parser.add_argument("--unrestricted", action="store_true", help="explicitly bypass the budget and priorities")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--memory-max-mib", type=int, help="optional child-only memory cap; requires --scope required")
+    parser.add_argument("--runtime-max-seconds", type=int, help="optional child-only lifetime cap; requires --scope required")
+    parser.add_argument("--status-file", type=Path, help="create new child-scope metadata for an unattended supervisor")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        parser.error("provide a foreground command after --")
+    limited = args.memory_max_mib is not None or args.runtime_max_seconds is not None or args.status_file is not None
+    if limited and (args.scope != "required" or args.unrestricted or os.environ.get("WHITEROSE_DEV_JOB_ACTIVE") == "1"):
+        parser.error("hard memory/runtime limits require a new --scope required budget (not nested or unrestricted)")
+    if args.memory_max_mib is not None and not 64 <= args.memory_max_mib <= 65536:
+        parser.error("memory cap must be 64..65536 MiB")
+    if args.runtime_max_seconds is not None and not 1 <= args.runtime_max_seconds <= 7200:
+        parser.error("runtime cap must be 1..7200 seconds")
+    env = job_environment(args.jobs, args.unrestricted)
+    if args.dry_run or dry_make():
+        print(json.dumps({"jobs": args.jobs, "unrestricted": args.unrestricted, "command": command}))
+        return 0
+    if args.unrestricted or os.environ.get("WHITEROSE_DEV_JOB_ACTIVE") == "1":
+        return run(command, env)
+    path = common_dir() / "whiterose-dev.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError("development lock is not a regular file owned by this user")
+        print("dev-job: waiting for the shared WhiteRose development budget", file=sys.stderr)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        scoped = args.scope != "never" and manager_available()
+        if args.scope == "required" and not scoped:
+            raise RuntimeError("a working systemd user manager is required")
+        if not scoped:
+            print("dev-job: no scope; using serialization, worker limits and nice/ionice (no hard CPU quota)", file=sys.stderr)
+        unit = "whiterose-dev-" + uuid.uuid4().hex + ".scope"
+        env["WHITEROSE_DEV_BUDGET"] = json.dumps({
+            "mode": "systemd_scope" if scoped else "portable",
+            "jobs": args.jobs, "cpu_quota_percent": args.jobs * 100 if scoped else None,
+            "cpu_weight": 25 if scoped else None, "io_weight": 25 if scoped else None,
+            "nice": 10 if shutil.which("nice") else None,
+            "ionice": "best-effort/7" if shutil.which("ionice") else None,
+        })
+        if args.status_file is not None:
+            status = os.open(args.status_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(status, "w") as file:
+                json.dump({"unit": unit, "jobs": args.jobs}, file)
+        print(f"dev-job: {args.jobs} workers; " + ("scoped CPU/I/O budget" if scoped else "portable budget"), file=sys.stderr)
+        return run(command_line(command, args.jobs, scoped, unit, args.memory_max_mib, args.runtime_max_seconds),
+                   env, scoped, unit)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"dev-job: {exc}", file=sys.stderr)
+        sys.exit(1)

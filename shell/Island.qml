@@ -160,7 +160,10 @@ Item {
     component View: Loader {
         required property string name
         readonly property bool selected: root.view === name
-        x: (parent.width - width) / 2
+        // Unloaded views have nothing to centre. Do not subscribe every
+        // inactive loader to the island's animated width; keep fading views
+        // positioned until their existing active/opacity lifetime ends.
+        x: active ? (parent.width - width) / 2 : 0
         y: 0
         active: selected || opacity > 0
         opacity: selected && !root.morphing ? 1 : 0

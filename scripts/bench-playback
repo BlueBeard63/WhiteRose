@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""Compare local video playback under idle, unrestricted and bounded dev work."""
+import argparse
+from collections import deque
+import contextlib
+import datetime
+import http.server
+import json
+import math
+import mimetypes
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+METRICS = ("request_to_render", "render_to_queue", "queue_to_flip", "request_to_flip", "flip_dispatch")
+
+PAGE = b"""<!doctype html><meta charset="utf-8"><title>WhiteRose playback benchmark</title>
+<style>body{background:#161616;color:#eee;font:16px sans-serif;margin:24px}
+video{display:block;width:min(960px,100%);margin:20px 0}button{padding:12px}pre{white-space:pre-wrap}</style>
+<h1>WhiteRose playback benchmark</h1>
+<p>Keep this window visible, at the same size and on the same monitor. No existing tabs are used.</p>
+<button id="start">Start benchmark</button><video id="video" src="clip" controls muted loop playsinline></video>
+<pre id="status">Waiting. The clip is local; no network video or external scripts are loaded.</pre>
+<script>
+const video=document.getElementById("video"),status=document.getElementById("status");
+const clock=seconds=>{
+ const n=Math.max(0,Math.ceil(seconds));
+ return Math.floor(n/60)+":"+String(n%60).padStart(2,"0");
+};
+let seen=0,waiting=0,errors=0,interruptions=0,armed=false;
+video.addEventListener("waiting",()=>waiting++);
+video.addEventListener("error",()=>errors++);
+document.addEventListener("visibilitychange",()=>{if(armed&&document.hidden)interruptions++});
+video.addEventListener("pause",()=>{if(armed)interruptions++});
+video.addEventListener("ratechange",()=>{if(armed)interruptions++});
+const post=(path,value)=>fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(value)});
+document.getElementById("start").onclick=async()=>{
+ try {await video.play(); await post("start",{}); document.getElementById("start").disabled=true;}
+ catch(e){status.textContent="Cannot play this clip: "+e.message;}
+};
+if(new URLSearchParams(location.search).get("autostart")==="1"){
+ video.muted=true;
+ document.getElementById("start").click();
+}
+setInterval(async()=>{
+ try{
+  const c=await(await fetch("state",{cache:"no-store"})).json();
+  let label=c.phase;
+  if(c.progress){
+   const p=c.progress;
+   const phase=p.phase_number ? `Phase ${p.phase_number} of ${p.phase_count}` : `${p.phase_count} phases`;
+   label+=`\n${phase} | Estimated time remaining: ${clock(p.remaining_seconds)}`;
+   if(p.waiting)label+=" (excluding startup, waiting and cleanup)";
+  }
+  // Do not repaint or announce a countdown at the 10 Hz polling rate.
+  if(status.textContent!==label)status.textContent=label;
+  if(c.id<=seen)return;
+  seen=c.id;
+  if(c.op==="prepare"){
+   armed=false;
+   if(video.currentTime!==0)await new Promise((resolve,reject)=>{
+    video.addEventListener("seeked",resolve,{once:true});
+    video.addEventListener("error",()=>reject(Error("Cannot seek this clip")),{once:true});
+    video.currentTime=0;
+   });
+   await video.play();
+   armed=true;
+   await post("sample",{id:c.id,prepared:true});
+  }
+  if(c.op==="sample"){
+   if(!video.getVideoPlaybackQuality)throw Error("Firefox does not expose video playback quality");
+   const q=video.getVideoPlaybackQuality(),rect=video.getBoundingClientRect();
+   await post("sample",{id:c.id,total:q.totalVideoFrames,dropped:q.droppedVideoFrames,
+    corrupted:q.corruptedVideoFrames||0,paused:video.paused,ready:video.readyState,
+    visible:document.visibilityState,rate:video.playbackRate,waiting,errors,interruptions,
+    current_time:video.currentTime,
+    width:video.videoWidth,height:video.videoHeight,user_agent:navigator.userAgent,
+    geometry:[screenX,screenY,innerWidth,innerHeight,devicePixelRatio,screen.width,screen.height,rect.width,rect.height]});
+  }
+ }catch(e){status.textContent=e.message;await post("error",{error:e.message});}
+},100);
+</script>"""
+
+
+def post(url, data):
+    request = urllib.request.Request(url, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        response.read()
+
+
+def format_duration(seconds):
+    value = math.ceil(max(0, seconds))
+    return f"{value // 60}:{value % 60:02}"
+
+
+class Session:
+    def __init__(self, clip):
+        self.clip = clip
+        self.token = secrets.token_urlsafe(24)
+        self.condition = threading.Condition()
+        self.started = False
+        self.sample = None
+        self.error = None
+        self.command = {"id": 0, "op": "wait", "phase": "Click Start when the video is visible."}
+        self.load_ready = threading.Event()
+        self.load_error = None
+        self.load_policy = None
+        self.load_observed = None
+        self.load_events = deque(maxlen=1024)
+        self.completed_jobs = 0
+        self.job_seconds = 0.0
+        self.progress = None
+
+    def set_progress(self, phase, *, duration, remaining_after, number, total):
+        with self.condition:
+            self.command["phase"] = phase
+            self.progress = {
+                "deadline": time.monotonic() + duration if duration is not None else None,
+                "remaining_after": remaining_after, "phase_number": number, "phase_count": total,
+            }
+
+    def state(self):
+        with self.condition:
+            value = self.command.copy()
+            if self.progress is not None:
+                p = self.progress
+                left = max(0, p["deadline"] - time.monotonic()) if p["deadline"] is not None else 0
+                value["progress"] = {
+                    "phase_number": p["phase_number"], "phase_count": p["phase_count"],
+                    "remaining_seconds": math.ceil(left + p["remaining_after"]),
+                    "waiting": p["deadline"] is None,
+                }
+            return value
+
+    def wait_started(self, seconds=120):
+        with self.condition:
+            if not self.condition.wait_for(lambda: self.started or self.error, timeout=seconds):
+                raise RuntimeError("Start was not clicked within two minutes")
+            if self.error:
+                raise RuntimeError(self.error)
+
+    def request(self, op):
+        with self.condition:
+            self.command = {**self.command, "id": self.command["id"] + 1, "op": op}
+            wanted = self.command["id"]
+            if not self.condition.wait_for(
+                lambda: self.error or (self.sample and self.sample.get("id") == wanted), timeout=10
+            ):
+                raise RuntimeError("benchmark tab did not return playback counters")
+            if self.error:
+                raise RuntimeError(self.error)
+            return self.sample.copy()
+
+    def prepare(self):
+        if not self.request("prepare").get("prepared"):
+            raise RuntimeError("benchmark tab did not restart the clip")
+
+    def measure(self):
+        sample = self.request("sample")
+        required = ("total", "dropped", "corrupted", "rate", "width", "height")
+        if any(not isinstance(sample.get(k), (int, float)) or not math.isfinite(sample[k]) for k in required):
+            raise RuntimeError("invalid video counters")
+        if min(sample["width"], sample["height"]) <= 0 or not 0 <= sample["dropped"] <= sample["total"]:
+            raise RuntimeError("invalid video dimensions or frame counters")
+        if sample.get("paused") or sample.get("ready", 0) < 2 or sample.get("visible") != "visible" or sample["rate"] != 1:
+            raise RuntimeError("video must be playing, visible, ready and at normal speed")
+        return sample
+
+
+def handler_for(session):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, value, status=200, mime="application/json"):
+            data = value if isinstance(value, bytes) else json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def route(self):
+            prefix = "/" + session.token + "/"
+            path = urlparse(self.path).path
+            return path[len(prefix):] if path.startswith(prefix) else None
+
+        def do_GET(self):
+            route = self.route()
+            if route == "":
+                self.reply(PAGE, mime="text/html; charset=utf-8")
+            elif route == "state":
+                self.reply(session.state())
+            elif route == "clip":
+                size = session.clip.stat().st_size
+                start, end = 0, size - 1
+                requested = self.headers.get("Range")
+                if requested:
+                    import re
+                    match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+                    if not match:
+                        self.reply({"error": "one explicit byte range is supported"}, 416)
+                        return
+                    start = int(match[1])
+                    end = min(int(match[2]) if match[2] else end, end)
+                    if start > end or start >= size:
+                        self.reply({"error": "range is outside the clip"}, 416)
+                        return
+                self.send_response(206 if requested else 200)
+                self.send_header("Content-Type", mimetypes.guess_type(session.clip.name)[0] or "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(end - start + 1))
+                if requested:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                with session.clip.open("rb") as clip:
+                    clip.seek(start)
+                    left = end - start + 1
+                    try:
+                        while left:
+                            chunk = clip.read(min(left, 65536))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            left -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+            else:
+                self.reply({"error": "not found"}, 404)
+
+        def do_POST(self):
+            route = self.route()
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 <= length <= 16384:
+                    raise ValueError("request too large")
+                value = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(value, dict):
+                    raise ValueError("expected an object")
+                with session.condition:
+                    if route == "start":
+                        session.started = True
+                    elif route == "sample":
+                        session.sample = value
+                    elif route == "error":
+                        session.error = str(value.get("error", "browser error"))[:500]
+                    elif route == "load":
+                        event = value.get("event")
+                        if event == "ready":
+                            session.load_policy = value.get("policy")
+                            session.load_observed = value.get("observed")
+                            session.load_ready.set()
+                        elif event == "complete":
+                            elapsed = value.get("seconds", -1)
+                            if not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0:
+                                raise ValueError("invalid job duration")
+                            session.completed_jobs += 1
+                            session.job_seconds += elapsed
+                            session.load_events.append({"seconds": elapsed})
+                        elif event == "failed":
+                            session.load_error = value.get("code")
+                    else:
+                        self.reply({"error": "not found"}, 404)
+                        return
+                    session.condition.notify_all()
+                self.reply({"ok": True})
+            except (ValueError, json.JSONDecodeError):
+                self.reply({"error": "bad request"}, 400)
+    return Handler
+
+
+def frame_snapshot(path):
+    """Read diagnostics only; discard unsolicited shell/window state."""
+    if not path:
+        raise RuntimeError("WHITEROSE_SOCKET is unset")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(path)
+        client.sendall(b'{"cmd":"frame_stats"}\n')
+        with client.makefile("rb") as lines:
+            for _ in range(40):
+                line = lines.readline(2 * 1024 * 1024)
+                if not line or not line.endswith(b"\n"):
+                    break
+                if b'"event":"frame_stats"' not in line:
+                    continue
+                result = json.loads(line)
+                if not result.get("enabled"):
+                    raise RuntimeError("DRM frame statistics are disabled; start a test session with WHITEROSE_FRAME_STATS=1")
+                return result["outputs"]
+    raise RuntimeError("compositor did not return frame statistics")
+
+
+def histogram_delta(before, after):
+    if before["bucket_us"] != after["bucket_us"] or len(before["buckets"]) != len(after["buckets"]):
+        raise RuntimeError("histogram format changed")
+    bins = [b - a for a, b in zip(before["buckets"], after["buckets"])]
+    count = after["count"] - before["count"]
+    total_us = after["total_us"] - before["total_us"]
+    if min(bins, default=0) < 0 or count < 0 or total_us < 0 or sum(bins) != count:
+        raise RuntimeError("frame counters reset during this phase")
+    def quantile(percent):
+        if not count:
+            return None
+        rank, seen = max(1, math.ceil(count * percent / 100)), 0
+        for i, value in enumerate(bins):
+            seen += value
+            if seen >= rank:
+                # Overflow has no useful finite bin upper bound. Preserve
+                # this explicitly instead of pretending a 2 s stall was 1 s.
+                return None if i == len(bins) - 1 else (i + 1) * after["bucket_us"] / 1000
+    return {
+        "samples": count, "mean_ms": total_us / count / 1000 if count else None,
+        "p95_ms_upper": quantile(95), "p99_ms_upper": quantile(99), "overflow_samples": bins[-1],
+    }
+
+
+def frame_delta(before, after):
+    old = {r["output"]: r for r in before}
+    if set(old) != {r["output"] for r in after}:
+        raise RuntimeError("connected monitors changed during the benchmark")
+    result = {}
+    for new in after:
+        prev = old[new["output"]]
+        for key in ("epoch_us", "refresh_millihz", "variable_refresh"):
+            if prev[key] != new[key]:
+                raise RuntimeError("display mode/session changed during the benchmark")
+        counters = ("presented", "late_frames", "missed_refresh_intervals", "missing_flip_timestamps", "render_failures")
+        values = {k: new[k] - prev[k] for k in counters}
+        if min(values.values()) < 0:
+            raise RuntimeError("frame counters reset")
+        result[new["output"]] = {**values, **{k: histogram_delta(prev[k], new[k]) for k in METRICS}}
+        phase = result[new["output"]]
+        phase["pending_deadlines"] = None  # Older instrumentation: unavailable, not zero.
+        fields = ("deadline_observed_us", "deadline_lateness", "eligible_to_flip")
+        if all(key in snapshot for key in fields for snapshot in (prev, new)):
+            observed = new["deadline_observed_us"] - prev["deadline_observed_us"]
+            excess = new["deadline_lateness"]["total_us"] - prev["deadline_lateness"]["total_us"]
+            if not 0 <= excess <= observed:
+                raise RuntimeError("deadline counters reset or have an invalid denominator")
+            phase["eligible_to_flip"] = histogram_delta(prev["eligible_to_flip"], new["eligible_to_flip"])
+            phase["deadline_lateness"] = histogram_delta(prev["deadline_lateness"], new["deadline_lateness"])
+            phase["pending_deadlines"] = {
+                "observed_us": observed, "excess_us": excess,
+                "lateness_ms_per_pending_second": excess * 1000 / observed if observed else None,
+                "note": "Phase totals, not a difference of cumulative ratios. Pending-work request-budget proxy, "
+                        "not Apple's animation hitch ratio or optical/input latency.",
+            }
+    return result
+
+
+def decode_snapshot(root_pid):
+    """Read only this benchmark browser's DRM counters, not other Firefox tabs."""
+    parents = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            fields = (entry / "stat").read_text().rsplit(") ", 1)[1].split()
+            parents[int(entry.name)] = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            pass
+    own = {root_pid}
+    while (more := own | {p for p, parent in parents.items() if parent in own}) != own:
+        own = more
+    result = {}
+    import re
+    for pid in own:
+        for entry in Path(f"/proc/{pid}/fdinfo").glob("*"):
+            try:
+                text = entry.read_text()
+            except OSError:
+                continue
+            client = re.search(r"^drm-client-id:\s*(\S+)", text, re.M)
+            device = re.search(r"^drm-pdev:\s*(\S+)", text, re.M)
+            video = re.search(r"^drm-engine-video:\s*(\d+) ns", text, re.M)
+            if client and device and video:
+                result[device[1] + "/" + client[1]] = int(video[1])
+    return result
+
+
+def stop(child):
+    if child is None or child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
+@contextlib.contextmanager
+def dedicated_browser(firefox, out, url):
+    with tempfile.TemporaryDirectory(prefix="profile-", dir=out) as profile:
+        browser = subprocess.Popen(
+            [firefox, "--no-remote", "--profile", profile, "--width", "1280", "--height", "800", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            yield browser
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(browser.pid, signal.SIGTERM)
+            stop(browser)
+            # The launcher can exit before its content/GPU children do.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(browser.pid, signal.SIGKILL)
+
+
+def clip_metadata(clip):
+    if not shutil.which("ffprobe"):
+        return {"available": False, "reason": "ffprobe is not installed; no packages were installed"}
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+             "-show_entries", "stream=codec_name,codec_type,width,height,r_frame_rate", "-of", "json", str(clip)],
+            capture_output=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"available": False, "reason": "ffprobe was unavailable or timed out"}
+    if result.returncode != 0:
+        return {"available": False, "reason": "ffprobe could not read this clip"}
+    return {"available": True, **json.loads(result.stdout)}
+
+
+def observed_budget():
+    result = {"nice": os.getpriority(os.PRIO_PROCESS, 0)}
+    try:
+        group = next(line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::"))
+        result["cgroup"] = group
+        folder = Path("/sys/fs/cgroup" + group)
+        for name in ("cpu.max", "cpu.weight", "io.weight"):
+            try:
+                result[name] = (folder / name).read_text().strip()
+            except OSError:
+                result[name] = None
+    except (OSError, StopIteration):
+        result["cgroup"] = None
+    return result
+
+
+def worker(url, command):
+    policy = json.loads(os.environ.get("WHITEROSE_DEV_BUDGET", "null"))
+    post(url + "load", {"event": "ready", "policy": policy, "observed": observed_budget()})
+    while True:
+        start = time.monotonic()
+        code = subprocess.call(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if code:
+            post(url + "load", {"event": "failed", "code": code})
+            return code
+        post(url + "load", {"event": "complete", "seconds": time.monotonic() - start})
+
+
+def pause(seconds, session, browser, load=None):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if browser.poll() is not None:
+            raise RuntimeError("the benchmark browser exited")
+        if session.error:
+            raise RuntimeError(session.error)
+        if session.load_error is not None:
+            raise RuntimeError(f"workload failed with status {session.load_error}")
+        if load is not None and load.poll() is not None:
+            raise RuntimeError(f"workload wrapper exited with status {load.returncode}")
+        time.sleep(min(.1, max(0, deadline - time.monotonic())))
+
+
+def run_benchmark(args):
+    if os.environ.get("WHITEROSE_DEV_JOB_ACTIVE"):
+        raise RuntimeError("run the benchmark outside dev-job; only its workload, not Firefox, should be bounded")
+    phases = args.phases.split(",")
+    if any(p not in ("idle", "unrestricted", "bounded") for p in phases):
+        raise RuntimeError("phases must be idle, unrestricted or bounded (repeats are allowed)")
+    if "unrestricted" in phases and not args.allow_unrestricted:
+        raise RuntimeError("unrestricted load may cause lag: explicitly pass --allow-unrestricted")
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if any(p != "idle" for p in phases) and not command:
+        raise RuntimeError("provide a representative foreground workload after --")
+    clip = Path(args.clip).resolve(strict=True)
+    if not clip.is_file() or clip.stat().st_size == 0:
+        raise RuntimeError("provide a nonempty local video file")
+    if clip.suffix.lower() not in (".mp4", ".webm", ".ogv"):
+        raise RuntimeError("use a local .mp4, .webm or .ogv clip, not a playlist or URL")
+    if not args.video_only:
+        frame_snapshot(os.environ.get("WHITEROSE_SOCKET"))
+    metadata = clip_metadata(clip)
+    clip_info = clip.stat()
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+    out = Path(args.output or ROOT / "build/playback" / stamp).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    session = Session(clip)
+    phase_duration = args.settle + args.seconds
+    estimated_seconds = args.warmup + len(phases) * phase_duration
+    session.set_progress("Waiting for playback to start", duration=None, remaining_after=estimated_seconds,
+                         number=0, total=len(phases))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_for(session))
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/{session.token}/"
+    browser_url = url + ("?autostart=1" if getattr(args, "auto_start", False) else "")
+    report = {"schema": 1, "clip": str(clip), "command": command, "jobs": args.jobs,
+              "clip_metadata": metadata, "clip_size": clip_info.st_size, "clip_mtime_ns": clip_info.st_mtime_ns,
+              "inherited_worker_environment": {k: os.environ.get(k) for k in ("GOMAXPROCS", "GOFLAGS", "CARGO_BUILD_JOBS", "RUST_TEST_THREADS")},
+              "monitor_label": args.monitor, "fresh_firefox_profile": True,
+              "estimated_seconds_excluding_startup_waits_cleanup": estimated_seconds,
+              "workload_output": "discarded (no terminal redraw load)", "phases": []}
+    browser = load = None
+    def save():
+        (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    try:
+        # Under the repository's visible build/ directory, also readable by
+        # confined Firefox. Never reuse or edit the person's real profile.
+        with dedicated_browser(args.firefox, out, browser_url) as browser:
+            print(f"Playback benchmark: {len(phases)} phases; estimated {format_duration(estimated_seconds)} "
+                  "plus startup, budget waits and cleanup.", flush=True)
+            print("Keep the new benchmark window visible. " +
+                  ("Starting muted playback automatically. " if getattr(args, "auto_start", False) else "Click Start. ") +
+                  f"Results: {out}", flush=True)
+            session.wait_started()
+            run_started = time.monotonic()
+            session.set_progress("Warming up", duration=args.warmup, remaining_after=len(phases) * phase_duration,
+                                 number=0, total=len(phases))
+            pause(args.warmup, session, browser)
+            geometry = None
+            for index, phase in enumerate(phases):
+                following = (len(phases) - index - 1) * phase_duration
+                session.set_progress(phase + ": preparing", duration=None, remaining_after=phase_duration + following,
+                                     number=index + 1, total=len(phases))
+                with session.condition:
+                    session.load_events.clear()
+                    session.completed_jobs = 0
+                    session.job_seconds = 0
+                    session.load_error = None
+                    session.load_policy = None
+                    session.load_observed = None
+                    session.load_ready.clear()
+                if phase != "idle":
+                    session.set_progress(phase + ": waiting for development budget", duration=None,
+                                         remaining_after=phase_duration + following, number=index + 1, total=len(phases))
+                    mode = ["--unrestricted"] if phase == "unrestricted" else ["--jobs", str(args.jobs)]
+                    load = subprocess.Popen(
+                        [sys.executable, str(ROOT / "scripts/dev-job"), *mode, "--",
+                         sys.executable, str(Path(__file__).resolve()), "--worker", url, json.dumps(command)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    deadline = time.monotonic() + 30
+                    while not session.load_ready.wait(.1):
+                        pause(0.01, session, browser, load)
+                        if time.monotonic() > deadline:
+                            raise RuntimeError("workload did not acquire/start its budget within 30 seconds")
+                try:
+                    session.prepare()
+                    session.set_progress(phase + ": settling", duration=args.settle, remaining_after=args.seconds + following,
+                                         number=index + 1, total=len(phases))
+                    pause(args.settle, session, browser, load)
+                    first = session.measure()
+                    signature = [first[k] for k in ("geometry", "width", "height")]
+                    if geometry is not None and signature != geometry:
+                        raise RuntimeError("video size or window/monitor position changed")
+                    geometry = signature
+                    before = frame_snapshot(os.environ.get("WHITEROSE_SOCKET")) if not args.video_only else None
+                    decode_before = decode_snapshot(browser.pid)
+                    start = time.monotonic()
+                    session.set_progress(phase + ": measuring (keep the video visible)", duration=args.seconds,
+                                         remaining_after=following, number=index + 1, total=len(phases))
+                    pause(args.seconds, session, browser, load)
+                    last = session.measure()
+                    elapsed = time.monotonic() - start
+                    if [last[k] for k in ("geometry", "width", "height")] != geometry:
+                        raise RuntimeError("video size or window/monitor position changed")
+                    total, dropped = last["total"] - first["total"], last["dropped"] - first["dropped"]
+                    if total <= 0 or not 0 <= dropped <= total or last["errors"] != first["errors"]:
+                        raise RuntimeError("no valid continuous video playback during this phase")
+                    if last["interruptions"] != first["interruptions"]:
+                        raise RuntimeError("video was paused, hidden or changed speed during this phase")
+                    if clip.stat().st_size != clip_info.st_size or clip.stat().st_mtime_ns != clip_info.st_mtime_ns:
+                        raise RuntimeError("the selected clip changed during the benchmark")
+                    frames = frame_delta(before, frame_snapshot(os.environ.get("WHITEROSE_SOCKET"))) if before is not None else None
+                    if frames is not None and not any(f["request_to_flip"]["samples"] for f in frames.values()):
+                        raise RuntimeError("no hardware flip samples in this phase; use --video-only if timing is unavailable")
+                    decode_after = decode_snapshot(browser.pid)
+                    comparable = set(decode_before) & set(decode_after)
+                    decode_ns = sum(max(0, decode_after[k] - decode_before[k]) for k in comparable)
+                    with session.condition:
+                        jobs = {"completed": session.completed_jobs, "total_seconds": session.job_seconds,
+                                "recent_durations_seconds": list(session.load_events),
+                                "includes_settle_seconds": args.settle,
+                                "partial_final_job": phase != "idle"}
+                    result = {
+                        "phase": phase, "elapsed_seconds": elapsed, "video_frames": total,
+                        "dropped_frames": dropped, "dropped_percent": dropped / total * 100,
+                        "waiting_events": last["waiting"] - first["waiting"], "video": last,
+                        "clip_start_seconds": first["current_time"],
+                        "frame_stats": frames, "jobs": jobs, "workload_policy": session.load_policy,
+                        "observed_workload_budget": session.load_observed,
+                        "hardware_video_engine": {
+                            "available": bool(comparable), "active": decode_ns > 0 if comparable else None,
+                            "busy_percent": decode_ns / elapsed / 1e7 if comparable else None,
+                            "note": "zero activity is not proof of software decoding; codec/driver support must be checked",
+                        },
+                    }
+                    report["phases"].append(result)
+                    save()
+                    print(f'{phase}: {dropped}/{total} frames dropped ({dropped / total * 100:.2f}%)', flush=True)
+                finally:
+                    session.set_progress(phase + ": finishing", duration=None, remaining_after=following,
+                                         number=index + 1, total=len(phases))
+                    stop(load)
+                    load = None
+            session.set_progress("Complete. Results saved.", duration=0, remaining_after=0,
+                                 number=len(phases), total=len(phases))
+            report["elapsed_seconds_excluding_browser_startup_cleanup"] = time.monotonic() - run_started
+            report["complete"] = True
+            save()
+    except BaseException as exc:
+        report["complete"] = False
+        report["error"] = str(exc)
+        save()
+        raise
+    finally:
+        stop(load)
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--worker"]:
+        return worker(argv[1], json.loads(argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--clip", required=True)
+    parser.add_argument("--firefox", default="firefox")
+    parser.add_argument("--output", help="new results directory (must not exist)")
+    parser.add_argument("--seconds", type=float, default=30)
+    parser.add_argument("--warmup", type=float, default=5)
+    parser.add_argument("--settle", type=float, default=2)
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--phases", default="idle,bounded")
+    parser.add_argument("--auto-start", action="store_true", help="attempt muted playback automatically in the disposable benchmark page")
+    parser.add_argument("--allow-unrestricted", action="store_true")
+    parser.add_argument("--video-only", action="store_true", help="explicitly allow unavailable compositor timing")
+    parser.add_argument("--monitor", default="", help="physical monitor label for the report")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    if any(not math.isfinite(n) or n <= 0 for n in (args.seconds, args.warmup, args.settle)) or not 1 <= args.jobs <= 1024:
+        parser.error("durations must be positive finite numbers; jobs must be 1..1024")
+    return run_benchmark(args)
+
+
+if __name__ == "__main__":
+    def interrupted(_signum, _frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("bench-playback: cancelled", file=sys.stderr)
+        sys.exit(130)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"bench-playback: {exc}", file=sys.stderr)
+        sys.exit(1)
