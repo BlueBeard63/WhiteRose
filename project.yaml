@@ -14,9 +14,82 @@
 
 name: WhiteRose
 repo: BlueBeard63/WhiteRose
-version: 0.4.0-alpha.9
+version: 0.4.0
 
 releases:
+  - version: 0.4.0
+    date: 26-12-25
+    title: Overview, gestures & apps
+    summary: >-
+      WhiteRose 0.4 gives you two ways to see your open windows, touchpad
+      gestures to move between workspaces, and activities to keep things like
+      work and personal projects apart. It adds Calculator, Clocks, Task
+      manager and Disk imager, makes Files more responsive, and warns about
+      memory pressure without closing apps by default.
+    added:
+      - "Overview: spread out your live windows in the GNOME style, or zoom out to side-by-side workspaces in the niri style. Switch windows, drag them to another workspace, or search windows, apps, files and settings. Pick a style or turn it off in Settings › Windows › Overview"
+      - "Touchpad gestures: swipe left or right with three fingers to switch workspaces, swipe up or pinch in to open Overview, and swipe down to close it. Reassign gestures in Settings › Mouse & touchpad or use a window rule to pass gestures to a particular app"
+      - "Activities (Settings › Activities): keep separate workspaces, dock pins, wallpaper and recent files for work, personal projects or anything else. Windows can belong to one activity or all of them. Rename or delete activities from the picker"
+      - "Dynamic workspaces (Settings › Windows › Workspaces): remove empty workspaces per activity and keep a blank one at the end when there's room. Occupied workspaces keep their windows, layouts and snap zones as the numbers change"
+      - "Calculator: standard and scientific modes, degrees or radians, editable expressions, live results and reusable history. The launcher shares the scientific calculation engine"
+      - "Clocks: alarms, named timers, a stopwatch with laps and searchable world clocks. Alarms and timers still go off when the app is closed. Choose an alarm's sound, volume and snooze, or see the next timer or alarm in the island"
+      - "Task manager: see apps grouped with their processes, sort or search by app, process or PID, and end an app with confirmation. The Performance view graphs CPU cores, memory, disks, network and graphics where available"
+      - "Disk imager: write ISO and IMG files to removable drives and read them back to check the result. Set up a Ventoy stick once, then add or remove ISOs without rewriting the drive each time"
+      - "Workspace strip (Settings › Top bar › Workspaces): show each workspace with its app icons, drag a window onto another workspace, and optionally see live previews on hover"
+      - "Window menu: right-click a window's title bar to move it to another workspace or activity. Window rules can also choose an activity and decide whether a window follows the layout or opens normally, maximised or fullscreen"
+      - "Application tray in the top bar for StatusNotifierItem and AppIndicator apps. Click to activate an app or right-click for the menu it provides"
+      - "Security Keys preview (Settings › Security Keys): enrol a primary and spare FIDO2 key and opt in separately to screen unlock, sign-in, sudo or graphical admin approvals. The key needs its PIN and a touch, and your password remains available"
+      - "Eligible removable drives mount for the desktop session, even with Files closed. An explicitly unmounted or ejected drive stays unmounted until you reconnect it"
+      - "Settings › Apps › Memory shows swap use and stalls, and can copy memory and swap measurements without app names or file paths. When swapping causes stalls, WhiteRose can try to reclaim disposable cache where the system permits it"
+    changed:
+      - "Workspaces slide when you switch. Turn off Slide when switching in Settings › Windows › Workspaces if you prefer an instant change"
+      - "New profiles start with a small set of global shortcuts: Super for the launcher, Super+L to lock, hardware keys and emergency console switching. Existing bindings carry over. Use Add shortcut in Settings › Keyboard & shortcuts to assign optional actions or your own commands"
+      - "WhiteRose shows one island warning per sustained critical memory-pressure episode and opens Task manager from it. Suspected growth no longer changes the kernel's kill order. Automatic app closure is off by default and is separate from warnings"
+      - "Files loads local and network folders in separate background worker pools, so a slow share needn't hold up local browsing. Its sidebar keeps everyday folders, bookmarks, drives and Trash in view and puts less-used destinations under More places"
+      - "Clipboard history defaults to ten copies, adjustable from 10 to 200 in Settings › Privacy. Direct paste can keep the original formats, such as HTML and file-cut markers, when a copy fits the capture limits"
+      - "Tileable windows follow the workspace layout when they open, even if the app asks to start maximised or fullscreen. Floating windows still honour those requests by default, and app window rules can override startup behaviour"
+      - "The lock screen shows your wallpaper blurred and dimmed, never live desktop windows. Overview uses the wallpaper too, and the idle island tucks into the top bar while Overview is open"
+      - "Hidden windows are told when they can stop drawing, and the shell avoids updating hidden clocks and notifications. This doesn't put background downloads or music on hold"
+      - "Settings expands module controls in place and unloads collapsed sections. Keyboard & shortcuts shows assigned shortcuts and accepts shell syntax in custom commands"
+    fixed:
+      - "Native dialogs and portal file choosers float above and centre on the window that opened them, including in fullscreen. Closing a dialog returns focus, and file choosers use the app's requested button label"
+      - "Windows dragged across monitors in Overview move to the destination monitor and workspace. A window straddling differently scaled monitors now keeps one preferred display for scaling"
+      - "Choosing a tiled layout brings maximised windows into the tiles without a manual restore. True fullscreen, such as a video or F11, stays fullscreen until you leave it"
+      - "Tapping Super no longer leaves apps acting as if the key is still held. In Overview, Super focuses search without clearing what you've typed"
+      - "Paste works after the app you copied from closes, provided WhiteRose could retain the copy. Clipboard history writes no longer block copying, and helpers such as wl-copy can use the clipboard without opening a window"
+      - "Task manager and memory protection now include Snap apps such as Firefox. Apps launched from Files get their own accounting and protection instead of inheriting Files' group. A stale warning can't close a replacement app, and Close no longer escalates to Force end"
+      - "Files keeps saved network and cloud drives expanded in the sidebar, opens a newly mounted drive only in the pane that requested it, and exposes column names, paths and selection to assistive technology"
+      - "Notepad opens files as tabs in the existing window without losing unsaved edits. Untouched documents and edits undone back to the saved text no longer show as modified"
+      - "Island views open on the active monitor instead of competing for keyboard focus across displays. Lock screen controls no longer overlap on short displays"
+    notes: |
+      **Upgrading from 0.3 or a 0.4 alpha:** Open Settings › Updates ›
+      Releases to install 0.4.0. Your saved settings and shortcuts carry
+      over. Fixed nine-workspace mode remains the default; Activities and
+      Dynamic workspaces are opt-in. If you use both, the workspace numbers
+      shown in the current activity are the ones used by shortcuts and window
+      rules. Activities don't restore open windows after a restart.
+
+      If you previously enabled automatic app closure, that choice carries
+      over too. Turn off **Close apps when memory runs out** in Settings ›
+      Apps › Memory for warning-only behaviour. The system can still run
+      out of memory, and a compositor crash still disconnects graphical apps.
+
+      **Security Keys is still a preview and is off by default.** Installation
+      doesn't change your existing authentication setup. Ubuntu 26.04 can set
+      up reviewed GDM, sudo and polkit configurations; other distributions and
+      customised setups need administrator review. Two-key recovery and live
+      sign-in haven't been verified end to end. Test on a recoverable machine
+      or VM, keep an administrator session open and check password fallback
+      with both keys unplugged. See the [Security Keys setup and recovery guide](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/SECURITY-KEYS.md).
+
+      Task manager's network graphs show interfaces, not per-app traffic.
+      Disk imager verifies what was written, not whether an image will boot.
+      The first Ventoy setup needs an internet connection.
+
+      The [changelog](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/CHANGELOG.md)
+      has the individual alpha notes, including the opt-in developer diagnostics.
+    contributors: [BlueBeard63]
+
   - version: 0.4.0-alpha.9
     date: 2026-12-24
     title: Quieter background work and safer performance diagnostics (alpha)
