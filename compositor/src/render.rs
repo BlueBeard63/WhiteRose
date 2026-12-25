@@ -10,7 +10,7 @@ use smithay::{
             memory::MemoryRenderBufferRenderElement,
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            utils::CropRenderElement,
+            utils::{CropRenderElement, RescaleRenderElement},
             AsRenderElements, Kind,
         },
         gles::{GlesRenderer, GlesTarget},
@@ -40,6 +40,8 @@ smithay::backend::renderer::element::render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     /// A tiled window cut to its tile.
     Cropped=CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    /// A window or layer surface drawn smaller or bigger (the overviews).
+    Rescaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// Pixels the compositor draws: the pointer, tab strips.
     Image=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
@@ -98,7 +100,17 @@ pub fn output_elements(
         );
     }
 
-    match state.fullscreen_on(output) {
+    // The overview: its own picture of everything (overview.rs).
+    if let Some(overview) = crate::overview::elements(renderer, output, state) {
+        elements.extend(overview);
+        // Its backdrop is see-through: dark, not white, without a wallpaper.
+        let [r, g, b] = crate::overview::BACKDROP;
+        return (elements, [r, g, b, 1.0]);
+    }
+
+    // While workspaces slide, a fullscreen window slides with the rest.
+    let sliding = state.workspace_sliding(std::time::Instant::now()).is_some();
+    match state.fullscreen_on(output).filter(|_| !sliding) {
         Some(window) => {
             {
                 let map = layer_map_for_output(output);
@@ -136,7 +148,22 @@ pub fn output_elements(
                     );
                 }
             }
-            let loc = state.space.element_location(window).unwrap_or_default() - window.geometry().loc;
+            for dialog in state.space.elements().rev().filter(|d| state.dialog_of(d, window)) {
+                let Some(at) = state.space.element_location(dialog) else { continue };
+                let loc = at - dialog.geometry().loc - out.loc;
+                elements.extend(
+                    dialog
+                        .render_elements::<WaylandSurfaceRenderElement<_>>(
+                            renderer,
+                            loc.to_physical_precise_round(scale),
+                            Scale::from(scale),
+                            state.window_alpha(dialog),
+                        )
+                        .into_iter()
+                        .map(OutputElement::Surface),
+                );
+            }
+            let loc = state.space.element_location(window).unwrap_or_default() - window.geometry().loc - out.loc;
             elements.extend(
                 window
                     .render_elements::<WaylandSurfaceRenderElement<_>>(
@@ -178,11 +205,6 @@ pub fn output_elements(
             space_elements(renderer, output, state, &mut elements);
         }
     }
-    // A scratchpad sliding or a tab strip moving: the next frame too,
-    // until it ends.
-    if state.scratchpads.animating() || crate::tab_strip::animating(state) {
-        state.schedule_redraw();
-    }
     (elements, CLEAR)
 }
 
@@ -222,6 +244,10 @@ fn space_elements(renderer: &mut GlesRenderer, output: &Output, state: &WhiteRos
     layer_elements(renderer, false, elements);
     // Strips of groups that just ended, going away over their windows.
     elements.extend(crate::tab_strip::leaving_elements(renderer, output, state));
+    // Switching workspace: each workspace's windows drawn across by how
+    // far it has slid (workspace_slide.rs).
+    let now = std::time::Instant::now();
+    let shift = |w: &Window| state.workspace_shift(state.workspaces.workspace_of(w), out.size.w, now);
     for w in state.space.elements().rev() {
         let Some(bbox) = state.space.element_bbox(w) else { continue };
         if !bbox.overlaps(out) || !state.shows_on(w, output) {
@@ -232,6 +258,7 @@ fn space_elements(renderer: &mut GlesRenderer, output: &Output, state: &WhiteRos
         if sliding_pad(renderer, output, out, state, w, loc, elements) {
             continue;
         }
+        let loc = loc + Point::from((shift(w), 0));
         // (A rule's opacity, focused or not.)
         let alpha = state.window_alpha(w);
         match state.clip_of(w) {
@@ -246,13 +273,56 @@ fn space_elements(renderer: &mut GlesRenderer, output: &Output, state: &WhiteRos
                 .map(OutputElement::Surface),
             ),
             Some(clip) => {
-                let crop = Rectangle::new(clip.loc - out.loc, clip.size).to_physical_precise_round(scale);
+                let crop = Rectangle::new(clip.loc - out.loc + Point::from((shift(w), 0)), clip.size)
+                    .to_physical_precise_round(scale);
                 clipped_window(renderer, w, loc.to_physical_precise_round(scale), scale, alpha, crop, elements);
             }
         }
     }
+    hidden_workspace_elements(renderer, output, out, state, now, elements);
     elements.extend(crate::tab_strip::elements(renderer, output, state));
     layer_elements(renderer, true, elements);
+}
+
+/// The windows of the workspace being slid away from (or, turned round,
+/// back to): they're out of the space, so drawn from where they were,
+/// across by how far it has slid. Behind the active workspace's windows;
+/// minimised windows and a group's hidden tabs stay hidden.
+fn hidden_workspace_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    out: Rectangle<i32, Logical>,
+    state: &WhiteRose,
+    now: std::time::Instant,
+    elements: &mut Vec<OutputElement>,
+) {
+    let Some(slide) = state.workspace_sliding(now) else { return };
+    let scale = output.current_scale().fractional_scale();
+    let active = state.workspaces.active();
+    for ws in [slide.from, slide.to].into_iter().filter(|ws| *ws != active) {
+        let dx = state.workspace_shift(Some(ws), out.size.w, now);
+        // Stacking order is bottom to top; elements go front to back.
+        for w in state.workspaces.windows(ws).iter().rev() {
+            if state.minimized.contains(w) || state.tiling.groups.is_hidden(w) {
+                continue;
+            }
+            let Some(at) = state.hidden_at.iter().find(|(h, _)| h == w).map(|(_, at)| *at) else { continue };
+            if !Rectangle::new(at, w.geometry().size).overlaps(out) {
+                continue;
+            }
+            let loc = at - w.geometry().loc - out.loc + Point::from((dx, 0));
+            elements.extend(
+                w.render_elements::<WaylandSurfaceRenderElement<_>>(
+                    renderer,
+                    loc.to_physical_precise_round(scale),
+                    Scale::from(scale),
+                    state.window_alpha(w),
+                )
+                .into_iter()
+                .map(OutputElement::Surface),
+            );
+        }
+    }
 }
 
 /// A scratchpad sliding from the island: drawn `shown` of the way down
@@ -272,7 +342,7 @@ fn sliding_pad(
     let Some(slide) = state.scratchpads.slide_of(w) else { return false };
     let Some(geo) = state.space.element_geometry(w) else { return false };
     let scale = output.current_scale().fractional_scale();
-    let shown = slide.shown(std::time::Instant::now(), state.scratchpads.slide_length);
+    let shown = slide.shown(std::time::Instant::now());
     let top = state.usable_area_on(output).loc.y;
     let dy = crate::scratchpad::slide_offset(shown, geo.loc.y + geo.size.h, top);
     let below = (top - out.loc.y).clamp(0, out.size.h);
@@ -374,11 +444,15 @@ pub fn send_scale(surface: &smithay::reexports::wayland_server::protocol::wl_sur
 /// visible surfaces get a callback, so hidden ones (the bar under a fullscreen
 /// video, windows behind it) stop drawing entirely.
 pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
-    let fullscreen = state.fullscreen_on(output).cloned();
+    // The overview moved: what's under the pointer, and the shell told.
+    state.overview_frame();
+    // Overview draws every window and the bar, even when one app normally
+    // covers the output. Those visible previews must keep receiving frames.
+    let fullscreen = if state.overview_active() { None } else { state.fullscreen_on(output).cloned() };
     let elapsed = state.start_time.elapsed();
     // Locked: only the lock screen draws; everything else waits, unseen.
     if state.is_locked() {
-        for lock in state.lock.surfaces() {
+        if let Some(lock) = state.lock.surface_for(output) {
             send_scale(lock.wl_surface(), output);
             smithay::desktop::utils::send_frames_surface_tree(
                 lock.wl_surface(),
@@ -394,22 +468,53 @@ pub fn send_frame_callbacks(output: &Output, state: &mut WhiteRose) {
     // Windows being previewed keep drawing even where they can't be seen.
     let exporting = state.exporting_windows();
     for window in state.space.elements() {
+        let preferred = state.output_of(window);
         // A tiled window gets frames (and its scale) only from the outputs
         // its tile is on, even if the app draws past it.
         if !state.shows_on(window, output) && !exporting.contains(window) {
             continue;
         }
-        if fullscreen.as_ref().is_none_or(|f| f == window) {
+        // A frame on another monitor must not change this window's buffer
+        // scale/transform. Otherwise mixed-DPI outputs make clients resize
+        // back and forth on every frame, even while stationary.
+        if preferred.as_ref() == Some(output) {
             if let Some(s) = window.surface() {
                 send_scale(&s, output);
             }
-            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
+        if fullscreen.as_ref().is_none_or(|f| f == window || state.dialog_of(window, f)) {
+            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| preferred.clone());
         }
     }
-    // Those hidden on another workspace too.
+    // The pointer's own surface, if an app draws it, on the output it's on:
+    // apps wait for this before drawing their next cursor.
+    if let smithay::input::pointer::CursorImageStatus::Surface(cursor) = &state.cursor_status {
+        let on_this = state.seat.get_pointer().is_some_and(|p| {
+            state.space.output_geometry(output).is_some_and(|g| g.to_f64().contains(p.current_location()))
+        });
+        if cursor.is_alive() && on_this {
+            send_scale(cursor, output);
+            smithay::desktop::utils::send_frames_surface_tree(cursor, output, elapsed, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
+    }
+    // Those hidden on another workspace too, awake while previewed; ones
+    // no longer previewed rest again.
+    let done: Vec<Window> = state.preview_awake.iter().filter(|w| !exporting.contains(w)).cloned().collect();
+    for window in done {
+        state.preview_awake.retain(|w| *w != window);
+        if state.space.element_location(&window).is_none() {
+            window.suspend(true);
+        }
+    }
     for window in exporting {
         if state.space.element_location(&window).is_none() {
-            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+            if !state.preview_awake.contains(&window) {
+                window.suspend(false);
+                state.preview_awake.push(window.clone());
+            }
+            state.send_preview_frame(&window, output, elapsed);
         }
     }
     {

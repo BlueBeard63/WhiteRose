@@ -15,6 +15,7 @@
 use crate::win::WinExt;
 use std::{
     io::{ErrorKind, Read, Write},
+    os::fd::AsRawFd,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
 };
@@ -40,6 +41,13 @@ pub enum Event {
         occupied: Vec<u8>,
         #[serde(default)]
         layouts: std::collections::BTreeMap<String, String>,
+        /// The current activity's id (activities.rs).
+        #[serde(default)]
+        activity: String,
+        /// Stable one-based setting keys in display order. Omitted in
+        /// fixed mode, where the displayed number is the setting key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        slots: Vec<u8>,
     },
     Focus {
         app_id: Option<String>,
@@ -83,10 +91,14 @@ pub enum Event {
     /// the idle island (a maximized window's title bar): the shell tucks
     /// that screen's island into its bar. And those with a fullscreen
     /// window (the bar isn't drawn there): the island waits in the top edge
-    /// and drops over the window when a view opens.
+    /// and drops over the window when a view opens. `active` names the
+    /// output to open a view on (the focused window's, else the pointer's),
+    /// so with several monitors a view opens on one — the one in use — and
+    /// only that island takes the keyboard (empty: the first/only screen).
     Island {
         covered: Vec<String>,
         fullscreen: Vec<String>,
+        active: String,
     },
     /// Every connected output and what this backend can change about them
     /// (the Displays page); `trial_until` while a layout is being tried out.
@@ -114,6 +126,80 @@ pub enum Event {
     SnapPicker {
         picker: Option<PickerView>,
     },
+    /// The window menu (window_menu.rs): whose and where (global logical
+    /// pixels); null when it's closed.
+    WindowMenu {
+        menu: Option<WindowMenuView>,
+    },
+    /// Activities (activities.rs): whether they're on, the current one,
+    /// the windows on every activity (ids), the picker's chosen card (one
+    /// past the last: a new activity; null when it's closed), and each
+    /// activity in `activities.list` order (empty while they're off).
+    Activities {
+        enabled: bool,
+        current: String,
+        everywhere: Vec<u64>,
+        picker: Option<usize>,
+        /// The activity being renamed from the picker (its pencil), or null.
+        rename: Option<crate::activities::RenameView>,
+        activities: Vec<crate::activities::ActivityView>,
+    },
+    /// The overview (overview.rs): where the windows are spread, for the
+    /// shell to put their titles under; null when it's closed.
+    Overview {
+        overview: Option<OverviewView>,
+    },
+    /// Acknowledges file-picker registration to its own connection only.
+    FilePickerReady,
+    /// Explicit opt-in diagnostic reply, sent only to the requesting client.
+    FrameStats {
+        enabled: bool,
+        outputs: Vec<crate::frame_stats::Report>,
+    },
+}
+
+/// The window menu, open: the window's id and where the menu goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowMenuView {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// The overview, open (or opening).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewView {
+    /// "gnome" or "niri" (`overview.style`).
+    pub style: String,
+    pub outputs: Vec<OverviewOutput>,
+    /// The window under the pointer (its title and close button show).
+    pub hovered: Option<u64>,
+    /// A window is being dragged (titles hide).
+    pub dragging: bool,
+    /// The output the search is on (where it opened); none in the niri
+    /// style.
+    pub search: Option<String>,
+}
+
+/// One output's spread windows, by output name; rectangles are logical
+/// pixels from the output's top left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewOutput {
+    pub output: String,
+    pub windows: Vec<OverviewWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewWindow {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The niri style: where the title goes (under its workspace; the
+    /// GNOME style puts it under the window).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_y: Option<i32>,
 }
 
 /// The snap layout picker, for the shell to draw exactly there: `x`, `y`
@@ -164,6 +250,10 @@ pub struct WindowInfo {
     /// [x, y, w, h] in global logical pixels while it's on screen.
     #[serde(default)]
     pub geometry: Option<[i32; 4]>,
+    /// Where it is on its workspace, shown or not (none while minimised):
+    /// the bar's workspace previews lay a hidden workspace out from it.
+    #[serde(default)]
+    pub place: Option<[i32; 4]>,
 }
 
 /// A layer-shell surface on screen.
@@ -182,6 +272,8 @@ pub struct LayerInfo {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
+    /// Read-only cumulative DRM timing; never enables instrumentation.
+    FrameStats,
     /// Switch to workspace `n` (1-based).
     Workspace {
         n: u8,
@@ -201,6 +293,11 @@ pub enum Request {
         #[serde(default)]
         cwd: Option<String>,
     },
+    /// Parent export supplied by the file-chooser portal. The process is
+    /// taken from the socket credentials, never from the request.
+    FilePicker {
+        parent: String,
+    },
     CloseWindow,
     /// Open a switcher without held modifiers (mouse, dock, scripts): it
     /// stays open until Enter, Esc or a click.
@@ -209,6 +306,47 @@ pub enum Request {
     },
     FocusWindow {
         id: u64,
+    },
+    /// Close window `id` (the window menu; closes the menu).
+    CloseWindowById {
+        id: u64,
+    },
+    /// Close the window menu (Esc, a click elsewhere, or after its action).
+    CloseWindowMenu,
+    /// Go to activity `id` (the picker's card; closes the picker).
+    Activity {
+        id: String,
+    },
+    /// Make a new activity and go there (the picker's last card).
+    NewActivity,
+    /// Close the activity picker without switching.
+    CloseActivityPicker,
+    /// Start renaming activity `id` from the picker (its pencil).
+    StartActivityRename {
+        id: String,
+    },
+    /// Delete activity `id` from the picker (its trash); its windows come
+    /// to the current activity. The default activity stays.
+    DeleteActivity {
+        id: String,
+    },
+    /// Put window `id` on activity `activity`, or on every activity when
+    /// that's null (the window menu).
+    WindowActivity {
+        id: u64,
+        activity: Option<String>,
+    },
+    /// Move window `id` to workspace `n` (1-based), wherever it is (the
+    /// bar's workspace strip). Nothing switches workspace.
+    MoveWindow {
+        id: u64,
+        n: u8,
+        /// Reject a drag if compaction has since changed what this number
+        /// means, or if its originating activity is no longer shown.
+        #[serde(default)]
+        slot: Option<u8>,
+        #[serde(default)]
+        activity: Option<String>,
     },
     FocusApp {
         app_id: String,
@@ -281,6 +419,10 @@ pub enum Request {
         #[serde(default)]
         under_pointer: bool,
     },
+    /// Open or close the overview (the shell's search, picking a result).
+    Overview {
+        open: bool,
+    },
 }
 
 fn yes() -> bool {
@@ -314,6 +456,15 @@ impl Request {
             Request::Switcher { mode: crate::switcher::Mode::Apps } => Action::AppSwitcher,
             Request::Switcher { mode: crate::switcher::Mode::Windows } => Action::WindowSwitcher,
             Request::FocusWindow { id } => Action::FocusWindow(id),
+            Request::MoveWindow { id, n, .. } => Action::MoveWindow(id, n),
+            Request::CloseWindowById { id } => Action::CloseWindowById(id),
+            Request::CloseWindowMenu => Action::CloseWindowMenu,
+            Request::Activity { id } => Action::Activity(id),
+            Request::NewActivity => Action::NewActivity,
+            Request::CloseActivityPicker => Action::CloseActivityPicker,
+            Request::StartActivityRename { id } => Action::StartActivityRename(id),
+            Request::DeleteActivity { id } => Action::DeleteActivity(id),
+            Request::WindowActivity { id, activity } => Action::WindowActivity(id, activity),
             Request::FocusApp { app_id } => Action::FocusApp(app_id),
             Request::DeleteScreenshot { path } => Action::DeleteScreenshot(path),
             Request::NightLight { on, temperature } => {
@@ -328,7 +479,10 @@ impl Request {
             }
             Request::WindowsList => Action::Shell(ShellRequest::WindowsList),
             Request::SnapPicker { under_pointer } => Action::SnapPicker(under_pointer),
-            Request::PauseShortcuts { .. } => unreachable!("handled per client in ipc_request"),
+            Request::Overview { open } => Action::Overview(Some(open)),
+            Request::PauseShortcuts { .. } | Request::FilePicker { .. } | Request::FrameStats => {
+                unreachable!("handled per client in ipc_request")
+            }
         }
     }
 }
@@ -337,6 +491,7 @@ impl Request {
 pub fn action_name(action: &Action) -> Option<&'static str> {
     Some(match action {
         Action::AppLauncher => "app_launcher",
+        Action::Dock => "dock",
         Action::QuickSettings => "quick_settings",
         Action::Lock => "lock",
         Action::IdentifyOutputs => "identify_outputs",
@@ -386,6 +541,23 @@ impl LineBuffer {
 struct Client {
     id: u64,
     stream: UnixStream,
+    picker_parent: Option<u64>,
+}
+
+fn same_user_pid(socket: &UnixStream) -> Option<u32> {
+    let mut creds = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of_val(&creds) as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes at most `len` bytes into the live ucred.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut creds as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && creds.pid > 0 && creds.uid == unsafe { libc::geteuid() }).then_some(creds.pid as u32)
 }
 
 /// The listening socket and connected shells.
@@ -406,6 +578,9 @@ pub struct Server {
     last_shortcuts: Option<Event>,
     last_keyboard: Option<Event>,
     last_snap_picker: Option<Event>,
+    last_overview: Option<Event>,
+    last_activities: Option<Event>,
+    last_window_menu: Option<Event>,
 }
 
 impl Server {
@@ -446,6 +621,9 @@ impl Server {
             last_shortcuts: None,
             last_keyboard: None,
             last_snap_picker: None,
+            last_overview: None,
+            last_activities: None,
+            last_window_menu: None,
         })
     }
 
@@ -485,10 +663,18 @@ impl Server {
             Event::Shortcuts { .. } => &mut self.last_shortcuts,
             Event::Keyboard { .. } => &mut self.last_keyboard,
             Event::SnapPicker { .. } => &mut self.last_snap_picker,
-            Event::Action { .. } | Event::Screenshot { .. } | Event::ScreenshotFailed { .. } | Event::Layers { .. } => {
+            Event::Overview { .. } => &mut self.last_overview,
+            Event::Activities { .. } => &mut self.last_activities,
+            Event::WindowMenu { .. } => &mut self.last_window_menu,
+            Event::Action { .. }
+            | Event::Screenshot { .. }
+            | Event::ScreenshotFailed { .. }
+            | Event::Layers { .. }
+            | Event::FilePickerReady => {
                 self.broadcast(&event);
                 return;
             }
+            Event::FrameStats { .. } => return, // Only an explicit per-client reply.
         };
         if slot.as_ref() != Some(&event) {
             *slot = Some(event.clone());
@@ -515,6 +701,7 @@ impl Drop for Server {
 
 impl WhiteRose {
     fn ipc_accept(&mut self, stream: UnixStream) {
+        self.reconcile_workspaces();
         // Bring the new shell up to date immediately.
         let snapshot = [
             self.workspaces_event(),
@@ -525,12 +712,13 @@ impl WhiteRose {
             Event::Lock { locked: self.is_locked() },
             self.shortcuts_event(),
             self.keyboard_event(),
+            self.activities_event(),
         ];
         let Some(server) = self.ipc.as_mut() else { return };
         let (Ok(()), Ok(reader)) = (stream.set_nonblocking(true), stream.try_clone()) else { return };
         let id = server.next_id;
         server.next_id += 1;
-        let mut client = Client { id, stream };
+        let mut client = Client { id, stream, picker_parent: None };
 
         for e in &snapshot {
             if !Server::send_to(&mut client, &e.to_line()) {
@@ -539,7 +727,8 @@ impl WhiteRose {
         }
         server.clients.push(client);
         // Everyone connected now has this state; don't send it again unless it changes.
-        let [ws, focus, windows, island, outputs, lock, shortcuts, keyboard] = snapshot;
+        let [ws, focus, windows, island, outputs, lock, shortcuts, keyboard, activities] = snapshot;
+        server.last_activities = Some(activities);
         server.last_keyboard = Some(keyboard);
         server.last_shortcuts = Some(shortcuts);
         server.last_outputs = Some(outputs);
@@ -602,7 +791,34 @@ impl WhiteRose {
         if self.debug_pointer(line) || self.debug_key(line) || self.debug_layers(id, line) {
             return;
         }
-        match Request::parse(line) {
+        let request = Request::parse(line);
+        if matches!(request, Ok(Request::MoveWindow { slot: Some(_), .. })) {
+            self.reconcile_workspaces();
+        }
+        match request {
+            Ok(Request::FrameStats) => {
+                let outputs = self.frame_stats_read.as_ref().map(|read| read());
+                let event = Event::FrameStats { enabled: outputs.is_some(), outputs: outputs.unwrap_or_default() };
+                if let Some(server) = self.ipc.as_mut() {
+                    server.send(id, &event);
+                }
+            }
+            Ok(Request::MoveWindow { n, slot, ref activity, .. })
+                if slot.is_some_and(|slot| {
+                    n.checked_sub(1).and_then(|ws| self.workspaces.slot(usize::from(ws))).map(|s| s + 1)
+                        != Some(usize::from(slot))
+                }) || activity.as_ref().is_some_and(|id| id != &self.activities.current) => {}
+            Ok(Request::FilePicker { parent }) => {
+                let parent = self.portal_parent(&parent).map(|w| self.window_id(&w));
+                if let Some(server) = self.ipc.as_mut() {
+                    if let Some(c) =
+                        server.clients.iter_mut().find(|c| c.id == id && same_user_pid(&c.stream).is_some())
+                    {
+                        c.picker_parent = parent;
+                        server.send(id, &Event::FilePickerReady);
+                    }
+                }
+            }
             Ok(Request::PauseShortcuts { on }) => {
                 self.shortcuts_paused = if on { Some(id) } else { self.shortcuts_paused.filter(|&p| p != id) };
                 tracing::debug!(id, on, "shortcuts paused");
@@ -614,6 +830,16 @@ impl WhiteRose {
             }
             Err(e) => tracing::warn!(id, e, "ignoring ipc request"),
         }
+    }
+
+    pub(crate) fn take_picker_parent(&mut self, pid: u32) -> Option<u64> {
+        self.ipc.as_mut()?.clients.iter_mut().find_map(|c| {
+            if c.picker_parent.is_some() && same_user_pid(&c.stream) == Some(pid) {
+                c.picker_parent.take()
+            } else {
+                None
+            }
+        })
     }
 
     /// Development only (`WHITEROSE_DEBUG_INPUT=1`): drives the pointer like
@@ -738,6 +964,12 @@ impl WhiteRose {
             count: count as u8,
             occupied: (0..count).filter(|&i| !self.workspaces.windows(i).is_empty()).map(|i| i as u8 + 1).collect(),
             layouts: self.space.outputs().map(|o| (o.name(), self.layout_of(active, o).as_str().to_string())).collect(),
+            activity: self.activities.current.clone(),
+            slots: if self.dynamic_workspaces {
+                self.workspaces.slots().iter().map(|slot| *slot as u8 + 1).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -756,6 +988,7 @@ impl WhiteRose {
                     workspace: self.workspaces.workspace_of(w).map(|i| i as u8 + 1).unwrap_or(0),
                     focused: Some(w) == focused.as_ref(),
                     geometry: self.space.element_geometry(w).map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]),
+                    place: self.place_of(w).map(|g| [g.loc.x, g.loc.y, g.size.w, g.size.h]),
                 }
             })
             .collect();
@@ -769,6 +1002,9 @@ impl WhiteRose {
 
     /// Pushes workspace and focus state to connected shells, if it changed.
     pub fn ipc_sync(&mut self) {
+        if self.workspaces.needs_reconcile(self.dynamic_workspaces) {
+            return; // broadcast the final mapping after the event batch
+        }
         let (ws, focus, windows) = (self.workspaces_event(), self.focus_event(), self.windows_event());
         if let Some(server) = self.ipc.as_mut() {
             server.update(ws);
@@ -777,6 +1013,7 @@ impl WhiteRose {
         }
         self.island_sync();
         self.foreign_toplevel_refresh();
+        self.activities_sync();
     }
 
     pub fn island_event(&self) -> Event {
@@ -790,7 +1027,16 @@ impl WhiteRose {
             .map(|o| o.name())
             .collect();
         let fullscreen = self.space.outputs().filter(|o| self.fullscreen_on(o).is_some()).map(|o| o.name()).collect();
-        Event::Island { covered, fullscreen }
+        // Where a view should open: the focused window's output, else the
+        // one under the pointer, else the first (what pointer_output falls
+        // back to). So SUPER+SHIFT+N and the like open on the screen in use.
+        let active = self
+            .focused_window()
+            .and_then(|w| self.output_of(&w))
+            .or_else(|| self.pointer_output())
+            .map(|o| o.name())
+            .unwrap_or_default();
+        Event::Island { covered, fullscreen, active }
     }
 
     /// Re-checks the area under the island (windows mapped, moved, resized).
@@ -835,10 +1081,17 @@ mod tests {
     #[test]
     fn events_serialize_to_one_json_line() {
         let layouts = [("DP-1".to_string(), "dwindle".to_string())].into();
-        let e = Event::Workspaces { active: 2, count: 9, occupied: vec![1, 2], layouts };
+        let e = Event::Workspaces {
+            active: 2,
+            count: 9,
+            occupied: vec![1, 2],
+            layouts,
+            activity: "default".into(),
+            slots: vec![],
+        };
         assert_eq!(
             e.to_line(),
-            "{\"event\":\"workspaces\",\"active\":2,\"count\":9,\"occupied\":[1,2],\"layouts\":{\"DP-1\":\"dwindle\"}}\n"
+            "{\"event\":\"workspaces\",\"active\":2,\"count\":9,\"occupied\":[1,2],\"layouts\":{\"DP-1\":\"dwindle\"},\"activity\":\"default\"}\n"
         );
         let e = Event::Action { name: "screenshot_region".into() };
         assert_eq!(e.to_line(), "{\"event\":\"action\",\"name\":\"screenshot_region\"}\n");
@@ -945,6 +1198,7 @@ mod tests {
     fn every_shell_action_has_a_wire_name_and_others_do_not() {
         let shell = [
             Action::AppLauncher,
+            Action::Dock,
             Action::QuickSettings,
             Action::Lock,
             Action::IdentifyOutputs,

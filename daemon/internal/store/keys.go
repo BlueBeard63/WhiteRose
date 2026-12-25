@@ -148,15 +148,18 @@ var Known = map[string]Key{
 	"bar.batteryPercent": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// What the top bar shows.
 	"bar.workspaces":     {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.workspaceStyle": {Default: json.RawMessage(`"dots"`), Check: into(oneOf("dots", "numbers"))},
-	"bar.media":          {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.network":        {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.bluetooth":      {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.volume":         {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.bell":           {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.date":           {Default: json.RawMessage(`true`), Check: into[bool](nil)},
-	"bar.timeFormat":     {Default: json.RawMessage(`"24h"`), Check: into(oneOf("24h", "12h"))},
-	"bar.seconds":        {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"bar.workspaceStyle": {Default: json.RawMessage(`"dots"`), Check: into(oneOf("dots", "numbers", "strip"))},
+	// The strip's live preview of a workspace under the pointer.
+	"bar.workspacePreviews": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"bar.media":             {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.tray":              {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.network":           {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.bluetooth":         {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.volume":            {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.bell":              {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.date":              {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"bar.timeFormat":        {Default: json.RawMessage(`"24h"`), Check: into(oneOf("24h", "12h"))},
+	"bar.seconds":           {Default: json.RawMessage(`false`), Check: into[bool](nil)},
 	// A bar on every screen, or only the main one (built-in first).
 	"bar.screens": {Default: json.RawMessage(`"all"`), Check: into(oneOf("all", "main"))},
 	// How long notification popups stay (seconds); critical ones always stay.
@@ -282,11 +285,16 @@ var Known = map[string]Key{
 	// App ids kept running when memory runs out (the terminal always is):
 	// further back in the kill order, and never closed by the watcher.
 	"memory.protected": {Default: json.RawMessage(`[]`), Check: into(maxLen[string](100))},
-	// When memory is critical, the watcher closes the app at fault by itself.
-	"memory.autoClose": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	// Explicit opt-in to closing an app under critical memory pressure.
+	// By default, warn without deliberately terminating user applications.
+	"memory.autoClose": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"memory.alerts":    {Default: json.RawMessage(`"critical"`), Check: into(oneOf("critical", "off"))},
+	// Bounded file-cache reclaim during active swapping, never swapoff.
+	"memory.swapRelief": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Offer pre-releases (alpha, beta) as updates and list them under Releases.
 	"update.prerelease":        {Default: json.RawMessage(`false`), Check: into[bool](nil)},
 	"privacy.clipboardHistory": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	"privacy.clipboardKeep":    {Default: json.RawMessage(`10`), Check: into(intRange(1, 200))},
 	"privacy.recentFiles":      {Default: json.RawMessage(`true`), Check: into[bool](nil)},
 	// Mice and touchpads (Settings › Mouse & touchpad; the compositor
 	// applies them through libinput). Speed is libinput's, -1 to 1.
@@ -374,6 +382,50 @@ var Known = map[string]Key{
 		}
 		return nil
 	})},
+	// Touchpad gestures (the compositor's gestures.rs): "<fingers>-<gesture>"
+	// -> what it does. Gestures: swipe-horizontal, swipe-up, swipe-down,
+	// pinch-in, pinch-out, with 3 or 4 fingers (2: pinches only). Actions:
+	// "app" (passed to the app under the pointer, as for one not listed),
+	// "workspaces" (left or right swipes only: follows the fingers), or a
+	// shortcut's id, run when the fingers lift; "overview-open" and
+	// "overview-close" (not left or right) follow the fingers too.
+	"gestures.bindings": {Default: json.RawMessage(`{"3-swipe-horizontal":"workspaces","3-swipe-up":"overview-open","3-swipe-down":"overview-close","3-pinch-in":"overview-open"}`), Check: into(checkGestures)},
+	// Three fingers on a window move it; the three-finger swipes then take
+	// four fingers.
+	"gestures.dragWindow": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	// The overview (the compositor's overview.rs, overview_niri.rs): which
+	// kind, or none; and whether SUPER on its own opens it instead of the
+	// launcher.
+	"overview.style":    {Default: json.RawMessage(`"gnome"`), Check: into(oneOf("off", "gnome", "niri"))},
+	"overview.superTap": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	// Activities (the compositor's activities.rs): whether they're on; each
+	// one's id and name ("default" first, and always there); the current
+	// one (the compositor's, so a restart comes back to it); and each
+	// one's own value of a per-activity key (perActivity), which it uses
+	// instead of the plain key, the default activity's.
+	"activities.enabled": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+	"activities.list":    {Default: json.RawMessage(`[{"id":"default","name":"Main"}]`), Check: into(checkActivities)},
+	"activities.current": {Default: json.RawMessage(`"default"`), Check: into(func(s string) error {
+		if s == "" || len(s) > 64 {
+			return errors.New("not an activity id")
+		}
+		return nil
+	})},
+	// (Its check is set in init: it checks each value with that key's.)
+	"activities.overrides": {Default: json.RawMessage(`{}`)},
+	// Which activity each recently used file was used in ({path: id}),
+	// kept by the daemon (internal/activityfiles).
+	"activities.recentFiles": {Default: json.RawMessage(`{}`), ReadOnly: true, Check: into(func(m map[string]string) error {
+		if len(m) > 5000 {
+			return errors.New("too many files")
+		}
+		return nil
+	})},
+	// Switching workspace slides (the compositor's workspace_slide.rs).
+	"animations.workspaceSwitch": {Default: json.RawMessage(`true`), Check: into[bool](nil)},
+	// Whether the pager shows only occupied workspaces and a trailing spare.
+	"windows.workspaces.dynamic": {Default: json.RawMessage(`false`), Check: into[bool](nil)},
+
 	// Window layout (the compositor's layout/ module). The global default,
 	// then overrides per workspace ("1"-"9") and per monitor (its ID, as in
 	// "displays"); a monitor's beats a workspace's.
@@ -485,9 +537,14 @@ type WindowRule struct {
 	Position   json.RawMessage   `json:"position,omitempty"`
 	Maximized  *bool             `json:"maximized,omitempty"`
 	Fullscreen *bool             `json:"fullscreen,omitempty"`
+	Startup    string            `json:"startup,omitempty"`
 	Opacity    []float64         `json:"opacity,omitempty"`
 	OnTop      *bool             `json:"onTop,omitempty"`
 	Zone       *int              `json:"zone,omitempty"`
+	// An activity's id, or "every"; none: the current one.
+	Activity string `json:"activity,omitempty"`
+	// Input-only override, applied live at each gesture's start.
+	GesturesToApp *bool `json:"gesturesToApp,omitempty"`
 }
 
 func checkWindowRules(rules []WindowRule) error {
@@ -505,6 +562,12 @@ func checkWindowRules(rules []WindowRule) error {
 func checkWindowRule(r WindowRule) error {
 	if r.App == "" && r.Title == "" {
 		return errors.New("needs an app id or a title")
+	}
+	if len(r.Activity) > 64 {
+		return errors.New("not an activity id")
+	}
+	if r.Startup != "" && r.Startup != "normal" && r.Startup != "app" {
+		return errors.New(`startup is "normal" or "app"`)
 	}
 	for _, p := range []string{r.App, r.Title} {
 		if len(p) > 500 {
@@ -792,6 +855,16 @@ func minutes(allowed ...int) func(int) error {
 	}
 }
 
+// intRange: a whole number from lo to hi inclusive.
+func intRange(lo, hi int) func(int) error {
+	return func(v int) error {
+		if v < lo || v > hi {
+			return fmt.Errorf("must be between %d and %d", lo, hi)
+		}
+		return nil
+	}
+}
+
 func paths(n int) func([]string) error {
 	return func(v []string) error {
 		if len(v) > n {
@@ -862,6 +935,61 @@ func checkKey(key string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown setting %q (settings modules use module.<name>.…)", key)
+}
+
+// The keys an activity can have its own value of.
+var perActivity = []string{"dock.pinned", "wallpaper.current", "windows.layout.workspaces", "windows.snap.zones.workspaces"}
+
+// activities.list: "default" first, ids unique, names given.
+func checkActivities(list []struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}) error {
+	if len(list) == 0 || list[0].ID != "default" {
+		return errors.New(`the "default" activity comes first`)
+	}
+	if len(list) > 32 {
+		return errors.New("too many activities")
+	}
+	seen := map[string]bool{}
+	for _, a := range list {
+		if a.ID == "" || len(a.ID) > 64 || seen[a.ID] {
+			return fmt.Errorf("activity id %q is empty, too long or used twice", a.ID)
+		}
+		seen[a.ID] = true
+		if strings.TrimSpace(a.Name) == "" || len([]rune(a.Name)) > 40 {
+			return fmt.Errorf("activity %q needs a name of up to 40 characters", a.ID)
+		}
+	}
+	return nil
+}
+
+// activities.overrides: {activity id: {per-activity key: value}}, each
+// value one that key takes.
+func checkOverrides(m map[string]map[string]json.RawMessage) error {
+	for id, values := range m {
+		for k, v := range values {
+			known := false
+			for _, p := range perActivity {
+				known = known || p == k
+			}
+			if !known {
+				return fmt.Errorf("%s: %q isn't a setting an activity has its own of", id, k)
+			}
+			if c := Known[k].Check; c != nil {
+				if err := c(v); err != nil {
+					return fmt.Errorf("%s: %s: %w", id, k, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func init() {
+	k := Known["activities.overrides"]
+	k.Check = into(checkOverrides)
+	Known["activities.overrides"] = k
 }
 
 // Validate checks a value for key before it's stored.
@@ -950,6 +1078,31 @@ func checkZones(zones [][4]float64) error {
 func pointerSpeed(v float64) error {
 	if v < -1 || v > 1 {
 		return errors.New("must be -1 to 1")
+	}
+	return nil
+}
+
+// gestureName is a gesture the compositor binds: fingers, then what they do.
+var gestureName = regexp.MustCompile(`^([234])-(swipe-horizontal|swipe-up|swipe-down|pinch-in|pinch-out)$`)
+
+// checkGestures checks "gestures.bindings": known gestures (two fingers
+// only pinch: their swipes are scrolling), each to "app", "workspaces"
+// (left or right swipes) or a shortcut's id.
+func checkGestures(m map[string]string) error {
+	for g, action := range m {
+		p := gestureName.FindStringSubmatch(g)
+		switch {
+		case p == nil:
+			return fmt.Errorf("unknown gesture %q", g)
+		case p[1] == "2" && strings.HasPrefix(p[2], "swipe"):
+			return fmt.Errorf("%s: two-finger swipes are scrolling", g)
+		case action == "workspaces" && p[2] != "swipe-horizontal":
+			return fmt.Errorf("%s: only left or right swipes switch workspace", g)
+		case (action == "overview-open" || action == "overview-close") && p[2] == "swipe-horizontal":
+			return fmt.Errorf("%s: left or right swipes don't open the overview", g)
+		case !shortcutID.MatchString(action):
+			return fmt.Errorf("%s: invalid action %q", g, action)
+		}
 	}
 	return nil
 }

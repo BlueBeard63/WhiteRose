@@ -3,8 +3,8 @@
 //!
 //! Every rule that matches applies, in list order; when two set the same
 //! thing, the later one wins. The result is one [`Actions`] per window,
-//! worked out once when it opens. Pure: no compositor state, so it's tested
-//! on its own.
+//! worked out once when it opens for placement/look, or at gesture start
+//! for input overrides. Pure: no compositor state, so it's tested on its own.
 
 use regex::Regex;
 use serde_json::Value;
@@ -46,6 +46,12 @@ pub enum Position {
     At(Len, Len),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    Normal,
+    AsAsked,
+}
+
 /// What the rules say to do with one window. `None` is "not set": the
 /// window does what it would without rules.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,11 +66,18 @@ pub struct Actions {
     pub position: Option<Position>,
     pub maximized: Option<bool>,
     pub fullscreen: Option<bool>,
+    pub startup: Option<Startup>,
     /// (focused, unfocused), each 0.1–1.
     pub opacity: Option<(f32, f32)>,
     pub on_top: Option<bool>,
     /// 1-based zone of the snap grid it opens on.
     pub zone: Option<u8>,
+    /// The activity it opens on (an id), or "every" for all of them
+    /// (activities.rs); none: the current one.
+    pub activity: Option<String>,
+    /// Pass gestures to this app instead of using desktop bindings. False
+    /// explicitly restores those bindings after an earlier matching rule.
+    pub gestures_to_app: Option<bool>,
 }
 
 impl Actions {
@@ -89,9 +102,16 @@ impl Actions {
             },
             maximized: bool_of("maximized"),
             fullscreen: bool_of("fullscreen"),
+            startup: match o.get("startup").and_then(Value::as_str) {
+                Some("normal") => Some(Startup::Normal),
+                Some("app") => Some(Startup::AsAsked),
+                _ => None,
+            },
             opacity: pair("opacity").and_then(|a| opacity(&a[0]).zip(opacity(&a[1]))),
             on_top: bool_of("onTop"),
             zone: small("zone"),
+            activity: o.get("activity").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+            gestures_to_app: bool_of("gesturesToApp"),
         }
     }
 
@@ -107,11 +127,20 @@ impl Actions {
         over(&mut self.float, &later.float);
         over(&mut self.size, &later.size);
         over(&mut self.position, &later.position);
-        over(&mut self.maximized, &later.maximized);
-        over(&mut self.fullscreen, &later.fullscreen);
+        if later.startup.is_some() {
+            self.startup = later.startup;
+            self.maximized = None;
+            self.fullscreen = None;
+        } else if later.maximized.is_some() || later.fullscreen.is_some() {
+            self.startup = None;
+            over(&mut self.maximized, &later.maximized);
+            over(&mut self.fullscreen, &later.fullscreen);
+        }
         over(&mut self.opacity, &later.opacity);
         over(&mut self.on_top, &later.on_top);
         over(&mut self.zone, &later.zone);
+        over(&mut self.activity, &later.activity);
+        over(&mut self.gestures_to_app, &later.gestures_to_app);
     }
 
     /// Whether it sets nothing.
@@ -242,6 +271,18 @@ mod tests {
     }
 
     #[test]
+    fn gesture_rules_match_app_and_title_and_allow_later_exceptions() {
+        let r = rules(json!([
+            {"app": "^ArtCraft\\.", "gesturesToApp": true},
+            {"app": "^ArtCraft\\.FigCraft$", "title": "^Settings$", "gesturesToApp": false}
+        ]));
+        assert_eq!(r.resolve("ArtCraft.FigCraft", "Canvas").gestures_to_app, Some(true));
+        assert_eq!(r.resolve("ArtCraft.FigCraft", "Settings").gestures_to_app, Some(false));
+        assert_eq!(r.resolve("Other", "Canvas").gestures_to_app, None);
+        assert!(!r.resolve("ArtCraft.FigCraft", "Canvas").is_empty());
+    }
+
+    #[test]
     fn bad_rules_are_skipped() {
         let r = rules(json!([
             {"workspace": 2},
@@ -270,6 +311,7 @@ mod tests {
             "opacity": [1.0, 0.85],
             "onTop": true,
             "zone": 2,
+            "gesturesToApp": true,
         }]));
         assert_eq!(
             r.resolve("a", ""),
@@ -281,11 +323,30 @@ mod tests {
                 position: Some(Position::Centre),
                 maximized: Some(false),
                 fullscreen: Some(true),
+                startup: None,
                 opacity: Some((1.0, 0.85)),
                 on_top: Some(true),
                 zone: Some(2),
+                activity: None,
+                gestures_to_app: Some(true),
             }
         );
+    }
+
+    #[test]
+    fn later_startup_rules_override_earlier_fill_rules_and_vice_versa() {
+        let r = rules(json!([
+            {"app":"code","fullscreen":true,"float":true},
+            {"app":"code","startup":"normal"},
+            {"app":"code","title":"Movie","fullscreen":true}
+        ]));
+        let a = r.resolve("code", "Editor");
+        assert_eq!(a.startup, Some(Startup::Normal));
+        assert_eq!(a.fullscreen, None);
+        assert_eq!(a.float, Some(true));
+        let a = r.resolve("code", "Movie");
+        assert_eq!(a.startup, None);
+        assert_eq!(a.fullscreen, Some(true));
     }
 
     #[test]

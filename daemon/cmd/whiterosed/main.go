@@ -2,6 +2,7 @@
 //
 //	whiterosed serve          the daemon: settings database, system state,
 //	                          calendars, weather (the compositor starts it)
+//	                          optional --profile cpu|heap|trace --profile-output NEW_DIR
 //	whiterosed settings list | get KEY | set KEY JSON | reset KEY
 //	whiterosed calendar list | add NAME URL|FILE [#COLOUR] | remove N | events FROM TO
 //	whiterosed monitors       list connected monitors and their stable IDs
@@ -46,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdCheckConfig(args[1:], stdout, stderr)
 	case "serve":
 		return cmdServe(args[1:], stdout, stderr)
+	case "ipc-stats":
+		return cmdIPCStats(args[1:], stdout, stderr)
 	case "portal":
 		return cmdPortal(args[1:], stdout, stderr)
 	case "settings":
@@ -68,8 +71,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdProject(args[1:], stdout, stderr)
 	case "fingerprint-root":
 		return cmdFingerprintRoot(args[1:], stdout, stderr)
+	case "security-keys-root":
+		return cmdSecurityKeysRoot(args[1:], stdout, stderr)
 	case "update-root":
 		return cmdUpdateRoot(args[1:], stdout, stderr)
+	case "image-root":
+		return cmdImageRoot(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		usage(stdout)
 		return 0
@@ -87,6 +94,8 @@ commands:
   monitors       list connected monitors and their stable IDs
   check-config   validate a displays.toml file
   serve          run the daemon (settings database, system state, calendars, weather)
+                 --help: opt-in private startup profiles and payload-free IPC counters
+  ipc-stats      DIRECTORY: read private IPC counters without observing settings
   portal         the desktop portal's file chooser (Files as every app's Open / Save)
   settings       list | get KEY | set KEY JSON | reset KEY
   brightness     set <percent>: change the screen backlight (through logind)
@@ -94,7 +103,9 @@ commands:
   calendar       list | add NAME URL|FILE [#COLOUR] | remove N | events FROM TO
   apps-root      ID...: install apps from the setup (as root, through pkexec)
   fingerprint-root on|off: fingerprint for sign-in, sudo and admin prompts (as root, through pkexec)
+  security-keys-root: enroll, verify, revoke or opt in to FIDO2 authentication (as root)
   update-root    DIR KEEP: install a downloaded WhiteRose update (as root, through pkexec)
+  image-root     write|ventoy-install: write an image to a USB drive (as root, through pkexec)
   project        FILE version | prerelease | repo | notes [VERSION] | changelog | check:
                  read project.yaml (the version, release notes, CHANGELOG.md)
 `)

@@ -6,7 +6,7 @@
 //   qs -p shell ipc call notifications toggle|open|close
 //   qs -p shell ipc call calendar toggle|open|close
 //   qs -p shell ipc call session lock
-//   qs -p shell ipc call zones edit <monitor id> <workspace 1-9 or ""> <tool>
+//   qs -p shell ipc call zones edit <monitor id> <workspace slot or ""> <tool>
 //   qs -p shell ipc call zones done
 pragma Singleton
 import QtQuick
@@ -36,15 +36,41 @@ Singleton {
     // The screen (connector) a view is for, if only one: the others' islands
     // stay at rest. "" for every screen.
     property string islandScreen: ""
+    // Whether screen `connector` has a bar (and so an island): every screen,
+    // or only the main one (the first enabled output) when bar.screens is
+    // "main". Matches shell.qml's Variants model and editZones below.
+    function screenHasBar(connector) {
+        if (!connector) return false;
+        return Daemon.setting("bar.screens", "all") !== "main"
+            || (Compositor.outputs.find(o => o.enabled)?.connector ?? "") === connector;
+    }
+
     // (islandViews, not views: read while islandViews is changing, views
     // can still be the old list.)
-    function show(view) { if (view === "idle" || islandViews.includes(view)) { islandView = view; islandScreen = ""; if (view !== "idle") panel = "" } }
+    // A view opens on the active screen (the focused window's, else the
+    // pointer's), so with several monitors it shows on the one in use and
+    // only that island takes the keyboard — the others stay idle. When that
+    // screen has no bar, fall back to ONE actual bar, never every island:
+    // simultaneous exclusive keyboard requests fight over focus.
+    function show(view) {
+        if (view !== "idle" && !islandViews.includes(view)) return;
+        const screens = Quickshell.screens.map(s => s.name);
+        const main = Compositor.outputs.find(o => o.enabled)?.connector ?? screens[0] ?? "";
+        const bars = Daemon.setting("bar.screens", "all") === "main" ? [main] : screens;
+        // Select the output before opening the view. Otherwise every idle
+        // island briefly loads the launcher and asks for the keyboard.
+        islandScreen = view === "idle" ? "" : bars.includes(Compositor.activeScreen)
+            ? Compositor.activeScreen : bars[0] ?? "";
+        islandView = view;
+        if (view !== "dock") dockPreviewKey = "";
+        if (view !== "idle") panel = "";
+    }
     function toggle(view) { islandView === view ? close() : show(view) }
-    function close() { islandView = "idle"; islandScreen = "" }
+    function close() { dockPreviewKey = ""; islandView = "idle"; islandScreen = "" }
 
     // A monitor's snap zones edited on screen (Settings › Snapping, "Edit on
     // screen"): { monitor: its Compositor.outputs id, ws: "" for all
-    // workspaces' grid or "1"-"9" for one's own, tool }, or null. The zones
+    // workspaces' grid or a stable slot key for one's own, tool }, or null. The zones
     // are drawn over that monitor (ZonesOverlay.qml) and the tools are in
     // its island (island/zones.qml). Ending it any way ends both.
     property var zones: null
@@ -62,6 +88,13 @@ Singleton {
     }
     function zonesTool(tool) { if (zones) zones = Object.assign({}, zones, { tool }) }
     function endZones() { if (islandView === "zones") close(); zones = null }
+    Connections {
+        target: Compositor
+        function onWorkspaceSlotsChanged() {
+            if (root.zones?.ws && !Compositor.workspaceNumber(root.zones.ws)) root.endZones();
+        }
+        function onActivityChanged() { if (root.zones) root.endZones(); }
+    }
     // Another view (or none) taking the island ends the editing.
     onIslandViewChanged: {
         if (islandView !== "zones") zones = null;
@@ -210,12 +243,13 @@ Singleton {
     // kept for this workspace (island/layoutnote.qml). Switching workspaces
     // isn't a change. { workspace, layout, kept, byDefault }
     property var layoutNote: null
-    property var layoutSeen: ({ workspace: 0, layouts: {} })
+    property var layoutSeen: ({ slot: 0, activity: "", layouts: {} })
     function noteLayout() {
         const ws = Compositor.activeWorkspace, now = Compositor.windowLayouts;
+        const slot = Compositor.workspaceSlot(ws), activity = Compositor.activity;
         const before = layoutSeen;
-        layoutSeen = { workspace: ws, layouts: now };
-        if (before.workspace !== ws) return;
+        layoutSeen = { slot, activity, layouts: now };
+        if (before.slot !== slot || before.activity !== activity) return;
         const out = Object.keys(now).find(o => before.layouts[o] !== undefined && before.layouts[o] !== now[o]);
         if (!out) return;
         const byDefault = Daemon.setting("windows.layout", "floating");
@@ -228,6 +262,7 @@ Singleton {
     Connections {
         target: Compositor
         function onWindowLayoutsChanged() { root.noteLayout() }
+        function onWorkspaceSlotsChanged() { if (root.islandView === "layoutnote") root.close(); }
     }
     // The keyring is locked after a fingerprint login (island/keyring.qml):
     // asked once a login, over nothing but the idle island. Not now (or
@@ -250,12 +285,18 @@ Singleton {
     // Memory running out (island/memory.qml): { level, app, available, total }.
     // Shown over nothing but the idle island or itself; else it waits.
     property var memoryWarning: null
+    function noteMemory(e) {
+        if (e?.event === "memory_warning_cleared" && memoryWarning?.event !== "memory_warning") return;
+        memoryWarning = e?.event === "memory_warning_cleared" ? null : (e ?? null);
+        if (memoryWarning) root.offerMemory();
+        else if (islandView === "memory") root.close();
+    }
     function offerMemory() {
         if (memoryWarning && (islandView === "idle" || islandView === "memory") && !locked) show("memory");
     }
     Connections {
         target: Daemon
-        function onMemoryWarning(e) { root.memoryWarning = e; root.offerMemory() }
+        function onMemoryWarning(e) { root.noteMemory(e) }
         // Connected (or reconnected after a restart): the warning showing, if any.
         function onConnectedChanged() { root.askMemory() }
     }
@@ -263,7 +304,7 @@ Singleton {
         if (Daemon.connected) Daemon.request({ op: "report_snapshots" }, v => { if (v) root.noteCrashes(v) });
     }
     function askMemory() {
-        if (Daemon.connected) Daemon.request({ op: "memory_warning" }, v => { if (v) { root.memoryWarning = v; root.offerMemory(); } });
+        if (Daemon.connected) Daemon.request({ op: "memory_warning" }, (v, err) => { if (!err) root.noteMemory(v); });
     }
 
     Connections {

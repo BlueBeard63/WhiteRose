@@ -15,10 +15,96 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
+use std::cell::{Cell, RefCell};
+
 use crate::state::WhiteRose;
 use crate::win::WinExt;
 
+#[derive(Default)]
+pub(crate) struct StartupRequests {
+    pub maximized: bool,
+    /// `Some(None)` means fullscreen on whichever output the window ends up on.
+    pub fullscreen: Option<Option<Output>>,
+}
+
+#[derive(Default)]
+struct Opening {
+    requests: RefCell<StartupRequests>,
+    allow: Cell<Option<bool>>,
+    drawn: Cell<bool>,
+}
+
 impl WhiteRose {
+    pub(crate) fn finish_startup_requests(w: &Window, allow: bool) -> StartupRequests {
+        let opening = w.user_data().get_or_insert(Opening::default);
+        opening.allow.set(Some(allow));
+        let requests = opening.requests.take();
+        if allow {
+            requests
+        } else {
+            StartupRequests::default()
+        }
+    }
+
+    pub(crate) fn note_first_buffer(w: &Window) {
+        let opening = w.user_data().get_or_insert(Opening::default);
+        if !opening.drawn.get()
+            && w.surface().is_some_and(|s| {
+                smithay::backend::renderer::utils::with_renderer_surface_state(&s, |s| s.buffer().is_some())
+                    .unwrap_or(false)
+            })
+        {
+            opening.drawn.set(true);
+        }
+    }
+
+    pub(crate) fn startup_resolved(w: &Window) -> bool {
+        w.user_data().get::<Opening>().is_some_and(|o| o.allow.get().is_some())
+    }
+
+    /// Before rules are resolved, remember what the client asked for rather
+    /// than giving it a fullscreen configure over the tile it should get.
+    fn accept_client_fill(w: &Window, defer: impl FnOnce(&mut StartupRequests)) -> bool {
+        let opening = w.user_data().get_or_insert(Opening::default);
+        match opening.allow.get() {
+            None => {
+                defer(&mut opening.requests.borrow_mut());
+                false
+            }
+            Some(allow) => allow || opening.drawn.get(),
+        }
+    }
+
+    pub(crate) fn client_maximize(&mut self, w: &Window, on: bool) {
+        if Self::accept_client_fill(w, |r| r.maximized = on) {
+            if on {
+                self.maximize(w)
+            } else {
+                self.unmaximize(w)
+            }
+        } else {
+            Self::acknowledge_client_fill(w);
+        }
+    }
+
+    pub(crate) fn client_fullscreen(&mut self, w: &Window, on: bool, output: Option<Output>) {
+        if !self.scratchpads.is_pad(w) && Self::accept_client_fill(w, |r| r.fullscreen = on.then(|| output.clone())) {
+            if on {
+                self.fullscreen_to(w, output)
+            } else {
+                self.unfullscreen(w)
+            }
+        } else {
+            Self::acknowledge_client_fill(w);
+        }
+    }
+
+    fn acknowledge_client_fill(w: &Window) {
+        if let Some(t) = w.toplevel().filter(|t| t.is_initial_configure_sent()) {
+            t.send_configure();
+        }
+    }
+
     /// The fullscreen window showing on `output` (visible workspace), if any.
     pub fn fullscreen_on(&self, output: &Output) -> Option<&Window> {
         self.fullscreen
@@ -87,12 +173,16 @@ impl WhiteRose {
         if !Self::has_state(w, ToplevelState::Maximized) {
             return;
         }
-        let rect = if Self::has_state(w, ToplevelState::Fullscreen) {
-            None // still fullscreen; only clear the flag
-        } else {
-            self.filling.retain(|(f, _)| f != w);
-            self.take_floating(w)
-        };
+        if Self::has_state(w, ToplevelState::Fullscreen) {
+            // Still fullscreen: don't replace its size with None or discard
+            // its output/restore rectangle while clearing the underlying flag.
+            w.pend(|s| s.unset(ToplevelState::Maximized));
+            w.configure();
+            self.schedule_redraw();
+            return;
+        }
+        self.filling.retain(|(f, _)| f != w);
+        let rect = self.take_floating(w);
         self.apply(w, ToplevelState::Maximized, false, rect);
         // Back into its tile, if it's tiled.
         self.retile();

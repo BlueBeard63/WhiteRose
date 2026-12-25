@@ -12,29 +12,54 @@ Rectangle {
     id: side
     property string current: ""
     property var places: ({ folders: [], bookmarks: [], drives: [] })
+    property string placesSnapshot: ""
+    // Tags are useful when working with them, not a permanent navigation block.
+    property bool showTags: false
+    onShowTagsChanged: if (showTags) side.refreshCounts()
+    onCurrentChanged: if (current.startsWith("tag:")) side.showTags = true
     signal chosen(string path)
     // Files dropped on a place (the trash trashes them).
     signal dropped(var paths, string dest)
     function refresh() {
-        side.places = JSON.parse(Fs.places());
-        side.counts = JSON.parse(Fs.tagCounts());
+        const text = Fs.places();
+        if (text !== side.placesSnapshot) {
+            side.placesSnapshot = text;
+            side.places = JSON.parse(text);
+        }
+        if (side.showTags) side.refreshCounts();
         side.loadKids();
+    }
+    function refreshCounts() {
+        const text = Fs.tagCounts();
+        if (text !== side.countsSnapshot) {
+            side.countsSnapshot = text;
+            side.counts = JSON.parse(text);
+        }
     }
     // ---- the tree: folders opened in the sidebar, with their folders ------------------
     // {path: [{name, path, more}]} for each open folder (and whether a place has folders).
     property var kids: ({})
     // {path: true} for places with folders in them.
     property var hasKids: ({})
+    property string treeSnapshot: ""
     function loadKids() {
         const k = {};
         for (const p of Session.sidebarOpen) k[p] = JSON.parse(Fs.subfolders(p, Session.hidden));
-        side.kids = k;
         const h = {};
         for (const p of side.places.folders.concat(side.places.bookmarks))
             if (p.path.startsWith("/")) h[p.path] = Fs.hasSubfolders(p.path, Session.hidden);
-        side.hasKids = h;
+        const text = JSON.stringify([k, h]);
+        if (text !== side.treeSnapshot) {
+            side.treeSnapshot = text;
+            side.kids = k;
+            side.hasKids = h;
+        }
     }
-    Connections { target: Session; function onSidebarOpenChanged() { side.loadKids() } }
+    Connections {
+        target: Session
+        function onSidebarOpenChanged() { side.loadKids() }
+        function onHiddenChanged() { side.loadKids() }
+    }
     // A section's places with the folders opened under them, as one list:
     // [{name, path, icon, look, depth, more}].
     function withTree(list) {
@@ -55,6 +80,7 @@ Rectangle {
     // How many files have each tag; the tags shown: Files' own, then any
     // found on files (from other apps).
     property var counts: ({})
+    property string countsSnapshot: ""
     // A bookmark being dragged to a new place: which (its index), where it
     // would land (its new index), and how tall it is with any folders open
     // under it (the gap the others open for it).
@@ -78,14 +104,20 @@ Rectangle {
     // Network servers: saved ones and shares mounted now (shares.rs), looked
     // at less often than drives (it asks GVfs).
     property var servers: []
+    property string serversSnapshot: ""
     // Asked for on a thread: it runs gio, which waits on the drives
     // (half a second or more, every 15 s, would stall the window).
     function refreshServers() { Ops.askServers() }
     Connections {
         target: Ops
-        function onServersListed(result) { side.servers = JSON.parse(result) }
+        function onServersListed(result) {
+            if (result !== side.serversSnapshot) {
+                side.serversSnapshot = result;
+                side.servers = JSON.parse(result);
+            }
+        }
     }
-    Timer { interval: 15000; repeat: true; running: Qt.application.state === Qt.ApplicationActive; onTriggered: side.refreshServers() }
+    Timer { interval: 15000; repeat: true; running: side.visible && Qt.application.state === Qt.ApplicationActive; onTriggered: side.refreshServers() }
     // A server clicked (not mounted), Connect to server…, a right-click.
     signal openServer(var server)
     signal connectServer()
@@ -99,14 +131,15 @@ Rectangle {
     signal ejectDrive(string device)
     Component.onCompleted: { refresh(); refreshServers() }
     // Drives come and go (a USB stick): look again every few seconds.
-    Timer { interval: 4000; repeat: true; running: Qt.application.state === Qt.ApplicationActive; onTriggered: side.refresh() }
+    Timer { interval: 4000; repeat: true; running: side.visible && Qt.application.state === Qt.ApplicationActive; onTriggered: side.refresh() }
     color: Theme.sidebar
 
-    // A section's heading: click to fold the section away (remembered).
+    // Optional sections can fold away. Drives stay directly accessible.
     component Heading: Item {
         id: hd
         property string text
-        readonly property bool folded: Session.sidebarFolded.includes(hd.text)
+        property bool foldable: true
+        readonly property bool folded: hd.foldable && Session.sidebarFolded.includes(hd.text)
         width: side.width; height: label.implicitHeight + 18
         Text {
             id: label
@@ -117,12 +150,12 @@ Rectangle {
         }
         Icon {
             anchors { right: parent.right; rightMargin: 16; verticalCenter: label.verticalCenter }
-            visible: hdArea.containsMouse || hd.folded
+            visible: hd.foldable && (hdArea.containsMouse || hd.folded)
             name: hd.folded ? "chevR" : "chevDown"
             size: 11
             color: Theme.faint
         }
-        MouseArea { id: hdArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Session.foldSidebar(hd.text) }
+        MouseArea { id: hdArea; anchors.fill: parent; enabled: hd.foldable; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Session.foldSidebar(hd.text) }
     }
     function open(section) { return !Session.sidebarFolded.includes(section) }
     component PlaceRow: Rectangle {
@@ -165,6 +198,12 @@ Rectangle {
         // Instead of going to `path` on a click (a drive to mount first).
         property var clickInstead: null
         readonly property bool on: side.current === path
+        Accessible.role: Accessible.ListItem
+        Accessible.name: pr.name
+        Accessible.description: pr.path
+        Accessible.selected: pr.on
+        Accessible.onPressAction: pr.activate()
+        function activate() { if (pr.clickInstead) pr.clickInstead(); else side.chosen(pr.path) }
         x: 8; width: side.width - 16
         height: total > 0 ? 44 : 32
         radius: 9
@@ -278,7 +317,7 @@ Rectangle {
                 if (to >= 0 && to !== from) side.moveBookmark(path, to);
             }
             onCanceled: { if (moving) { side.dragging = ""; side.dragFrom = -1; side.dragTo = -1; pr.lift = 0 } moving = false }
-            onClicked: m => { if (moving) { moving = false; return } m.button === Qt.RightButton ? pr.secondary() : pr.clickInstead ? pr.clickInstead() : side.chosen(pr.path) }
+            onClicked: m => { if (moving) { moving = false; return } if (m.button === Qt.RightButton) pr.secondary(); else pr.activate() }
         }
         ToolTip.visible: prArea.containsMouse && pr.total > 0
         ToolTip.delay: 600
@@ -286,7 +325,7 @@ Rectangle {
     }
 
     Flickable {
-        anchors.fill: parent
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: moreButton.top; bottomMargin: 8 }
         contentHeight: col.implicitHeight + 16
         clip: true
         boundsBehavior: Flickable.StopAtBounds
@@ -295,11 +334,10 @@ Rectangle {
             width: parent.width
             spacing: 2
             Heading { text: "Places" }
-            PlaceRow { visible: side.open("Places"); tree: true; name: "Start"; path: "start:"; icon: "qrc:/qt/qml/WhiteRose/Files/images/whiterose.png" }
             // Opened or changed lately (off with Settings › Privacy › Recent files).
             PlaceRow { visible: side.open("Places") && Session.recentFiles; tree: true; name: "Recent"; path: "recent:"; icon: Fs.icon("document-open-recent", 20) || Fs.icon("folder-recent", 20) }
             // Drop files here to gather them (the shelf along the bottom).
-            PlaceRow { visible: side.open("Places"); tree: true; name: "Shelf"; path: "shelf:"; glyph: "briefcase"; count: side.shelfCount; clickInstead: () => side.shelfClicked() }
+            PlaceRow { visible: side.open("Places") && side.shelfCount > 0; tree: true; name: "Shelf"; path: "shelf:"; glyph: "briefcase"; count: side.shelfCount; clickInstead: () => side.shelfClicked() }
             Repeater {
                 model: side.open("Places") ? side.withTree(side.places.folders) : []
                 delegate: PlaceRow { required property var modelData; tree: true; depth: modelData.depth; more: modelData.more; name: modelData.name; path: modelData.path; icon: modelData.icon; look: modelData.look ?? null }
@@ -323,9 +361,9 @@ Rectangle {
                     }
                 }
             }
-            Heading { visible: side.tagList.length > 0; text: "Tags" }
+            Heading { visible: side.showTags && side.tagList.length > 0; text: "Tags" }
             Repeater {
-                model: side.open("Tags") ? side.tagList : []
+                model: side.showTags && side.open("Tags") ? side.tagList : []
                 delegate: PlaceRow {
                     id: tagRow
                     required property string modelData
@@ -336,14 +374,9 @@ Rectangle {
                     onSecondary: { const p = tagRow.mapToItem(side, 24, tagRow.height - 2); side.tagMenu(modelData, p.x, p.y) }
                 }
             }
-            Heading { text: "Drives" }
-            // Every drive at once, how full.
-            PlaceRow { visible: side.open("Drives"); name: "Clean up"; path: "cleanup:"; glyph: "gauge" }
-            // Only when Docker or Podman is installed.
-            PlaceRow { visible: side.open("Drives") && Fs.hasContainers(); name: "Containers"; path: "containers:"; glyph: "package" }
-            PlaceRow { visible: side.open("Drives"); name: "Storage"; path: "drives:"; icon: Fs.icon("drive-multidisk", 20) || Fs.icon("drive-harddisk", 20) }
+            Heading { visible: side.places.drives.length > 0; text: "Drives"; foldable: false }
             Repeater {
-                model: side.open("Drives") ? side.places.drives : []
+                model: side.places.drives
                 delegate: PlaceRow {
                     id: driveRow
                     required property var modelData
@@ -359,9 +392,9 @@ Rectangle {
                     }
                 }
             }
-            Heading { text: "Network" }
+            Heading { visible: side.servers.length > 0; text: "Network"; foldable: false }
             Repeater {
-                model: side.open("Network") ? side.servers : []
+                model: side.servers
                 delegate: PlaceRow {
                     id: serverRow
                     required property var modelData
@@ -380,8 +413,36 @@ Rectangle {
                     }
                 }
             }
-            PlaceRow { visible: side.open("Network"); name: "Connect to server…"; path: "connect:"; glyph: "plus"; clickInstead: () => side.connectServer() }
-            PlaceRow { visible: side.open("Network"); name: "Add cloud account…"; path: "cloud:"; glyph: "cloud"; clickInstead: () => side.addCloud() }
+        }
+    }
+    // Secondary destinations are available without crowding everyday places.
+    Button {
+        id: moreButton
+        anchors { verticalCenter: undefined; left: parent.left; right: parent.right; bottom: parent.bottom; margins: 8 }
+        text: "More places"
+        kind: "ghost"
+        onClicked: {
+            moreMenu.containersAvailable = Fs.hasContainers();
+            moreMenu.openAt(0, -moreMenu.implicitHeight - 4);
+        }
+        Menu {
+            id: moreMenu
+            // Keep this navigation menu inside Files, including its input and
+            // accessibility coordinates, rather than a separate popup window.
+            popupType: Popup.Item
+            property bool containersAvailable: false
+            items: [
+                { label: "Start", run: () => side.chosen("start:") },
+                { label: "Storage", run: () => side.chosen("drives:") },
+                { label: "Clean up", run: () => side.chosen("cleanup:") },
+                ...(containersAvailable ? [{ label: "Containers", run: () => side.chosen("containers:") }] : []),
+                { label: "Shelf", shortcut: "Ctrl+Shift+S", run: () => side.shelfClicked() },
+                { separator: true },
+                { label: "Show tags", checked: side.showTags, run: () => side.showTags = !side.showTags },
+                { separator: true },
+                { label: "Connect to server…", run: () => side.connectServer() },
+                { label: "Add cloud account…", run: () => side.addCloud() },
+            ]
         }
     }
 }

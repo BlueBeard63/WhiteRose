@@ -24,7 +24,7 @@ func needsX11(t *testing.T, programs ...string) {
 // focused; SUPER+Q closes it (the X11 way), and it goes.
 func TestAnX11AppOpensFocusedAndCloses(t *testing.T) {
 	needsX11(t, "xmessage")
-	s := uitest.Start(t, uitest.Options{})
+	s := uitest.Start(t, uitest.Options{LegacyShortcuts: true})
 	s.Spawn("xmessage Hello from X11")
 	var app string
 	var focused bool

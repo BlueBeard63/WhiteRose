@@ -12,7 +12,6 @@ Rectangle {
     id: root
     property var options: []
     property var value
-    property bool enabled: true
     // Its name (screen readers, tests): the row's title in a SettingRow.
     property string label: parent?.rowTitle ?? ""
     signal picked(var value)
@@ -20,6 +19,18 @@ Rectangle {
     Accessible.name: root.label || root.current
     Accessible.description: root.current
     Accessible.onPressAction: if (root.enabled) menu.open()
+    activeFocusOnTab: enabled && visible
+    Keys.onReturnPressed: if (enabled) menu.open()
+    Keys.onSpacePressed: if (enabled) menu.open()
+    Keys.onDownPressed: if (enabled) menu.open()
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: 12
+        color: "transparent"
+        border { width: 2; color: Theme.pearl }
+        visible: root.activeFocus
+    }
     readonly property var items: options.map(o => typeof o === "object" ? o : { label: String(o), value: o })
     readonly property string current: (items.find(o => o.value === value) ?? { label: "" }).label
 
@@ -52,6 +63,26 @@ Rectangle {
     }
     Popup {
         id: menu
+        focus: true
+        property int highlighted: -1
+        function step(direction) {
+            for (let n = 1; n <= root.items.length; n++) {
+                const i = (highlighted + direction * n + root.items.length) % root.items.length;
+                if (!root.items[i].disabled) { highlighted = i; return; }
+            }
+        }
+        function choose() {
+            const item = root.items[highlighted];
+            if (!item || item.disabled) return;
+            close();
+            if (item.value !== root.value) root.picked(item.value);
+        }
+        onAboutToShow: {
+            highlighted = root.items.findIndex(o => o.value === root.value && !o.disabled);
+            if (highlighted < 0) step(1);
+        }
+        onOpened: optionsFlick.forceActiveFocus()
+        onClosed: root.forceActiveFocus()
         // Kept this far inside the window.
         margins: 8
         readonly property real full: list.implicitHeight + topPadding + bottomPadding
@@ -67,6 +98,13 @@ Rectangle {
         padding: 6
         background: Rectangle { color: Theme.surface1; radius: 12; border { width: 1; color: Theme.surface2 } }
         contentItem: Flickable {
+            id: optionsFlick
+            focus: true
+            Keys.onDownPressed: menu.step(1)
+            Keys.onUpPressed: menu.step(-1)
+            Keys.onReturnPressed: menu.choose()
+            Keys.onEnterPressed: menu.choose()
+            Keys.onSpacePressed: menu.choose()
             clip: true
             contentHeight: list.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
@@ -78,6 +116,7 @@ Rectangle {
                     model: root.items
                     delegate: Rectangle {
                         required property var modelData
+                        required property int index
                         Accessible.role: Accessible.MenuItem
                         Accessible.name: modelData.label
                         Accessible.checkable: true
@@ -87,7 +126,7 @@ Rectangle {
                         height: 30
                         radius: 8
                         opacity: modelData.disabled ? 0.45 : 1
-                        color: optMouse.containsMouse && !modelData.disabled ? Theme.surface2 : "transparent"
+                        color: (optMouse.containsMouse || menu.highlighted === index) && !modelData.disabled ? Theme.surface2 : "transparent"
                         Icon {
                             anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
                             visible: modelData.value === root.value

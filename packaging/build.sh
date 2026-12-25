@@ -39,6 +39,7 @@ qs_bin=$(find "$work/qs/build" -maxdepth 2 -type f -name quickshell -perm -u+x |
 (cd apps && CARGO_TARGET_DIR="$work/apps-target" cargo build --release --locked)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterosed" ./cmd/whiterosed)
 (cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/whiterose-launch" ./cmd/whiterose-launch)
+(cd daemon && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$work/security-key-pam" ./cmd/whiterose-security-key-pam)
 
 # ---- the file layout ---------------------------------------------------------
 # Two packages. whiterose-core-<version>: everything that runs, in
@@ -53,6 +54,10 @@ install -Dm755 "$work/target/release/whiterose-wm" "$v/bin/whiterose-wm"
 install -Dm755 "$work/whiterosed" "$v/bin/whiterosed"
 install -Dm755 "$work/apps-target/release/whiterose-notepad" "$v/bin/whiterose-notepad"
 install -Dm755 "$work/apps-target/release/whiterose-files" "$v/bin/whiterose-files"
+install -Dm755 "$work/apps-target/release/whiterose-calculator" "$v/bin/whiterose-calculator"
+install -Dm755 "$work/apps-target/release/whiterose-clocks" "$v/bin/whiterose-clocks"
+install -Dm755 "$work/apps-target/release/whiterose-tasks" "$v/bin/whiterose-tasks"
+install -Dm755 "$work/apps-target/release/whiterose-imager" "$v/bin/whiterose-imager"
 install -Dm755 "$qs_bin" "$v/bin/quickshell"
 ln -s quickshell "$v/bin/qs"
 mkdir -p "$v"
@@ -63,9 +68,10 @@ install -Dm755 packaging/files/whiterose-select "$meta/usr/lib/whiterose/select"
 # Picks the version each login and health-checks a new one (going back if
 # it doesn't come up): outside the versions, as it chooses between them.
 install -Dm755 "$work/whiterose-launch" "$meta/usr/lib/whiterose/launch"
+install -Dm755 "$work/security-key-pam" "$meta/usr/lib/whiterose/security-key-pam"
 install -Dm755 packaging/files/whiterose-session "$meta/usr/bin/whiterose-session"
 # /usr/bin commands: run the version this session uses.
-for b in whiterose-wm whiterosed whiterose-notepad whiterose-files; do
+for b in whiterose-wm whiterosed whiterose-notepad whiterose-files whiterose-calculator whiterose-clocks whiterose-tasks whiterose-imager; do
     printf '#!/bin/sh\nd=$(/usr/lib/whiterose/select) || exit 1\nexec "$d/bin/%s" "$@"\n' "$b" > "$meta/usr/bin/$b"
     chmod 755 "$meta/usr/bin/$b"
 done
@@ -74,13 +80,22 @@ chmod 755 "$meta/usr/bin/whiterose-settings"
 install -Dm644 packaging/files/whiterose-notepad.desktop "$meta/usr/share/applications/whiterose-notepad.desktop"
 install -Dm644 packaging/files/whiterose-files.desktop "$meta/usr/share/applications/whiterose-files.desktop"
 install -Dm644 packaging/files/whiterose-settings.desktop "$meta/usr/share/applications/whiterose-settings.desktop"
-# The apps' icons (Settings, Notepad, Files), every size.
+install -Dm644 packaging/files/whiterose-calculator.desktop "$meta/usr/share/applications/whiterose-calculator.desktop"
+install -Dm644 packaging/files/whiterose-clocks.desktop "$meta/usr/share/applications/whiterose-clocks.desktop"
+install -Dm644 packaging/files/whiterose-tasks.desktop "$meta/usr/share/applications/whiterose-tasks.desktop"
+install -Dm644 packaging/files/whiterose-imager.desktop "$meta/usr/share/applications/whiterose-imager.desktop"
+# The apps' icons, every size.
 mkdir -p "$meta/usr/share/icons"
 cp -r packaging/icons/hicolor "$meta/usr/share/icons/"
 # Folders open in Files, in a WhiteRose session only.
 install -Dm644 packaging/files/whiterose-mimeapps.list "$meta/etc/xdg/whiterose-mimeapps.list"
 install -Dm644 shell/pam/whiterose-lock "$meta/etc/pam.d/whiterose-lock"
 install -Dm644 shell/pam/whiterose-fingerprint "$meta/etc/pam.d/whiterose-fingerprint"
+# Inert until individually enabled. Existing system PAM services are untouched.
+for profile in shell/pam/whiterose-security-key-*; do
+    install -Dm644 "$profile" "$meta/etc/pam.d/${profile##*/}"
+done
+install -Dm644 packaging/files/pam-u2f.conf "$meta/usr/share/whiterose/pam-u2f.conf"
 install -Dm644 packaging/files/whiterose.desktop "$meta/usr/share/wayland-sessions/whiterose.desktop"
 install -Dm644 packaging/files/whiterose-portals.conf "$meta/usr/share/xdg-desktop-portal/whiterose-portals.conf"
 # The file chooser portal: Files as every app's Open / Save (whiterosed portal,
@@ -88,6 +103,7 @@ install -Dm644 packaging/files/whiterose-portals.conf "$meta/usr/share/xdg-deskt
 install -Dm644 packaging/files/whiterose.portal "$meta/usr/share/xdg-desktop-portal/portals/whiterose.portal"
 install -Dm644 packaging/files/org.freedesktop.impl.portal.desktop.whiterose.service "$meta/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.whiterose.service"
 install -Dm644 ARCHITECTURE.md "$meta/usr/share/doc/whiterose/ARCHITECTURE.md"
+install -Dm644 SECURITY-KEYS.md "$meta/usr/share/doc/whiterose/SECURITY-KEYS.md"
 install -Dm644 packaging/files/whiterose-autostart.sh "$meta/etc/profile.d/whiterose-autostart.sh"
 # Leftover wr-* folders in /tmp (often RAM) are cleared after a day unused.
 install -Dm644 packaging/files/whiterose-tmpfiles.conf "$meta/usr/lib/tmpfiles.d/whiterose.conf"
@@ -103,7 +119,7 @@ install -Dm644 profile/vscode-extensions.txt "$meta/usr/share/whiterose/profile/
 
 # ---- dependencies: what the binaries link, plus what the shell uses ------------
 # (Xwayland: X11 apps; the compositor starts it when the first one connects.)
-bins="$v/bin/whiterose-wm $v/bin/quickshell $v/bin/whiterose-notepad $v/bin/whiterose-files"
+bins="$v/bin/whiterose-wm $v/bin/quickshell $v/bin/whiterose-notepad $v/bin/whiterose-files $v/bin/whiterose-calculator $v/bin/whiterose-clocks $v/bin/whiterose-tasks $v/bin/whiterose-imager"
 case "$FORMAT" in
 deb)
     # dpkg-shlibdeps maps each linked library to its package.
@@ -111,8 +127,8 @@ deb)
     libs=$(cd "$work/shlib" && dpkg-shlibdeps -O $bins 2>/dev/null | sed 's/^shlibs:Depends=//')
     # QuickShell uses Qt's private API: exactly this Qt.
     qtabi=$(dpkg-query -W -f='${Provides}\n' libqt6core6t64 libqt6qml6 2>/dev/null | tr ',' '\n' | grep -E 'private-abi' | sed 's/^ *//' | paste -sd, -)
-    extra="qml6-module-org-kde-syntaxhighlighting, udisks2, qml6-module-qtmultimedia, qml6-module-qtquick-pdf, qml6-module-qtquick-controls, libegl-mesa0, libgl1-mesa-dri, fontconfig, fonts-dejavu-core, fonts-noto-color-emoji, pipewire-audio, pipewire-pulse, qt6-wayland, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-shapes, qml6-module-qtquick-window, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, qml6-module-qtquick-layouts, libqt6svg6, qt6-image-formats-plugins, libegl1, libgles2, pipewire, wireplumber, upower, network-manager, bluez, accountsservice, polkitd, xdg-desktop-portal, xdg-desktop-portal-gtk, dbus-user-session, libglib2.0-bin, adwaita-icon-theme, xdg-utils, procps, findutils, libpam-runtime, xwayland, curl"
-    depends="$libs${qtabi:+, $qtabi}, $extra"
+    extra="qml6-module-org-kde-syntaxhighlighting, udisks2, qml6-module-qtmultimedia, qml6-module-qtquick-pdf, qml6-module-qtquick-controls, libegl-mesa0, libgl1-mesa-dri, fontconfig, fonts-dejavu-core, fonts-noto-color-emoji, pipewire-audio, pipewire-pulse, qt6-wayland, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-shapes, qml6-module-qtquick-effects, qml6-module-qtquick-window, qml6-module-qtquick-templates, qml6-module-qtqml-workerscript, qml6-module-qtquick-layouts, libqt6svg6, qt6-image-formats-plugins, libegl1, libgles2, pipewire, wireplumber, upower, network-manager, bluez, accountsservice, polkitd, xdg-desktop-portal, xdg-desktop-portal-gtk, dbus-user-session, libglib2.0-bin, adwaita-icon-theme, xdg-utils, procps, findutils, libpam-runtime, xwayland, curl"
+    depends="$libs${qtabi:+, $qtabi}, $extra, pipewire-bin, tzdata, ffmpeg, pkexec, util-linux, bsdextrautils, parted, tar, gzip, xz-utils"
     # Fingerprint unlock and sign-in, when there's a reader (installed by
     # default, removable).
     recommends="fprintd, libpam-fprintd"
@@ -124,7 +140,7 @@ rpm)
     libs=$(for b in $bins; do readelf -d "$b"; done | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -vE '^(ld-linux)' | sed 's/$/()(64bit)/' | paste -sd, -)
     qtver=$(rpm -q --qf '%{VERSION}' qt6-qtbase)
     extra="kf6-syntax-highlighting, udisks2, qt6-qtmultimedia, qt6-qtpdf, mesa-dri-drivers, mesa-libgbm, fontconfig, dejavu-sans-fonts, google-noto-color-emoji-fonts, pipewire-pulseaudio, qt6-qtbase = $qtver, qt6-qtdeclarative = $qtver, qt6-qtwayland, qt6-qtsvg, qt6-qtimageformats, mesa-libEGL, mesa-libGLES, pipewire, wireplumber, upower, NetworkManager, bluez, accountsservice, polkit, xdg-desktop-portal, xdg-desktop-portal-gtk, dbus-tools, glib2, adwaita-cursor-theme, xdg-utils, procps-ng, findutils, pam, xorg-x11-server-Xwayland, curl"
-    depends="$libs, $extra"
+    depends="$libs, $extra, pipewire-utils, tzdata, ffmpeg-free, util-linux, parted, tar, gzip, xz"
     recommends="fprintd, fprintd-pam"
     ;;
 *) echo "format must be deb or rpm" >&2; exit 2 ;;

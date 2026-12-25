@@ -2,7 +2,7 @@
 // when it opens, matched by its app id and title. Every rule that matches
 // applies, in order; a later one wins. Rules are edited in place
 // (RuleCard.qml); a new one starts blank or from an open window's app id.
-// The compositor applies windows.rules to windows as they open.
+// Placement/look apply as windows open; gesture overrides apply live.
 import QtQuick
 import qs
 import qs.settings

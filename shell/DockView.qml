@@ -1,11 +1,12 @@
 // Island view: the dock (Figma: Desktop - 1). Launcher tile, pinned and
-// running apps, then buttons for the clipboard and screenshot views. Hovering
-// a running app shows live previews of its windows below the island.
+// running apps, then buttons for the clipboard and screenshot views.
+// Simple hover/focus labels do not request window captures. Previews are
+// explicit (the window strip or Down on a running app).
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
 
-Item {
+FocusScope {
     id: root
     implicitWidth: row.implicitWidth + 48
     implicitHeight: 87
@@ -13,6 +14,38 @@ Item {
     // Extra room below the island for the preview card or the name tip.
     readonly property real overhang: previewing ? previewCard.height + 16 : 34
     readonly property alias previewCard: previewCard
+    focus: true
+    function controls() {
+        const list = [launcherTile];
+        for (let i = 0; i < appTiles.count; i++) list.push(appTiles.itemAt(i));
+        return list.concat([clipboardButton, screenshotsButton]);
+    }
+    function step(direction) {
+        if (previewing) {
+            const windows = [];
+            for (let n = 0; n < windowPreviews.count; n++) windows.push(windowPreviews.itemAt(n));
+            const current = windows.findIndex(w => w?.activeFocus);
+            if (current >= 0) {
+                windows[(current + direction + windows.length) % windows.length]?.forceActiveFocus();
+                return;
+            }
+        }
+        const list = controls();
+        const i = list.findIndex(c => c?.activeFocus);
+        list[(i + direction + list.length) % list.length]?.forceActiveFocus();
+    }
+    Keys.onRightPressed: step(1)
+    Keys.onLeftPressed: step(-1)
+    Keys.onUpPressed: {
+        if (previewing) {
+            previewCard.tile?.forceActiveFocus();
+            ShellState.dockPreviewKey = "";
+        }
+    }
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_Home) { launcherTile.forceActiveFocus(); event.accepted = true; }
+        else if (event.key === Qt.Key_End) { screenshotsButton.forceActiveFocus(); event.accepted = true; }
+    }
 
     // ---- apps ------------------------------------------------------------
     // A window's app id (e.g. "firefox") mapped to its desktop entry id
@@ -66,11 +99,27 @@ Item {
 
         // Launcher tile (Figma: pearl tile with a grid).
         Rectangle {
+            id: launcherTile
+            readonly property string label: "Open launcher"
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: label
+            Accessible.onPressAction: ShellState.show("launcher")
+            Keys.onReturnPressed: ShellState.show("launcher")
+            Keys.onSpacePressed: ShellState.show("launcher")
             width: 42; height: 42; radius: 13
             color: launcherMouse.containsMouse ? Qt.lighter(Theme.pearl, 1.04) : Theme.pearl
-            scale: launcherMouse.pressed ? 0.92 : 1
+            scale: launcherMouse.pressed ? 0.96 : 1
             Behavior on scale { NumberAnimation { duration: 90 } }
             Icon { anchors.centerIn: parent; name: "grid"; size: 19; color: Theme.bg }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: 16
+                color: "transparent"
+                border { width: 2; color: Theme.pearl }
+                visible: launcherTile.activeFocus
+            }
             MouseArea {
                 id: launcherMouse
                 anchors.fill: parent
@@ -82,6 +131,7 @@ Item {
         Item { width: 1; height: 42; Rectangle { anchors.centerIn: parent; width: 1; height: 24; color: Theme.surface2 } }
 
         Repeater {
+            id: appTiles
             model: root.apps
             delegate: DockTile {
                 required property var modelData
@@ -89,15 +139,37 @@ Item {
                 onActivated: root.activate(modelData)
                 onNewWindow: { Compositor.launchEntry(modelData.entry); ShellState.close(); }
                 onTogglePin: DockConfig.togglePin(modelData.key)
+                onPreviewRequested: {
+                    ShellState.dockPreviewKey = modelData.key;
+                    Qt.callLater(() => windowPreviews.itemAt(0)?.forceActiveFocus());
+                }
             }
         }
 
         // Clipboard and screenshots: the island morphs into those views.
         Item { width: 1; height: 42; Rectangle { anchors.centerIn: parent; width: 1; height: 24; color: Theme.surface2 } }
         Column {
-            spacing: 6
-            IconButton { width: 42; height: 18; radius: 7; icon: "clipboard"; iconSize: 12; onClicked: ShellState.show("clipboard") }
-            IconButton { width: 42; height: 18; radius: 7; icon: "image"; iconSize: 12; onClicked: ShellState.show("screenshots") }
+            spacing: 4
+            IconButton {
+                id: clipboardButton
+                width: 42; height: 24; radius: 7
+                icon: "clipboard"; label: "Clipboard history"; iconSize: 12
+                activeFocusOnTab: true
+                border { width: activeFocus ? 2 : 0; color: Theme.pearl }
+                Keys.onReturnPressed: clicked()
+                Keys.onSpacePressed: clicked()
+                onClicked: ShellState.show("clipboard")
+            }
+            IconButton {
+                id: screenshotsButton
+                width: 42; height: 24; radius: 7
+                icon: "image"; label: "Screenshots"; iconSize: 12
+                activeFocusOnTab: true
+                border { width: activeFocus ? 2 : 0; color: Theme.pearl }
+                Keys.onReturnPressed: clicked()
+                Keys.onSpacePressed: clicked()
+                onClicked: ShellState.show("screenshots")
+            }
         }
     }
 
@@ -107,10 +179,13 @@ Item {
     readonly property var previewWindows: previewApp
         ? ToplevelManager.toplevels.values.filter(t => entryIdFor(t.appId) === previewApp.key)
         : []
-    Component.onCompleted: if (ShellState.dockPreviewKey) applyPreviewKey()
+    Component.onCompleted: {
+        if (ShellState.dockPreviewKey) applyPreviewKey();
+        Qt.callLater(() => launcherTile.forceActiveFocus());
+    }
     function applyPreviewKey() {
         const key = ShellState.dockPreviewKey;
-        if (key) previewApp = apps.find(a => a.key === key && a.running) ?? null;
+        previewApp = key ? apps.find(a => a.key === key && a.running) ?? null : null;
     }
     Connections {
         target: ShellState
@@ -124,26 +199,12 @@ Item {
         }
         return null;
     }
-    // Like macOS: the first card needs a short hover; once one is open, moving
-    // to another app switches immediately, and moving to an app with no
-    // windows closes it.
-    onHoveredTileChanged: {
-        const tile = hoveredTile;
-        if (!tile) return;
-        ShellState.dockPreviewKey = "";
-        if (previewApp === null) return;
-        if (tile.app.key === previewApp.key) return;
-        previewApp = tile.app.running ? tile.app : null;
-    }
-    Timer {
-        interval: 350
-        running: root.previewApp === null && root.hoveredTile !== null && root.hoveredTile.app.running
-        onTriggered: root.previewApp = root.hoveredTile?.app ?? null
-    }
-    Timer {
-        interval: 250
-        running: root.previewApp !== null && root.hoveredTile === null && !previewHover.hovered && ShellState.dockPreviewKey === ""
-        onTriggered: root.previewApp = null
+    readonly property var focusedTile: {
+        for (let i = 0; i < row.children.length; i++) {
+            const c = row.children[i];
+            if (c.activeFocus && c.label) return c;
+        }
+        return null;
     }
 
     Rectangle {
@@ -168,6 +229,7 @@ Item {
             anchors.centerIn: parent
             spacing: 12
             Repeater {
+                id: windowPreviews
                 model: root.previewWindows
                 delegate: WindowPreview {
                     required property var modelData
@@ -180,7 +242,7 @@ Item {
 
     // App name below the island while hovering a tile.
     Rectangle {
-        readonly property var tile: root.hoveredTile
+        readonly property var tile: root.hoveredTile ?? root.focusedTile
         visible: tile !== null && !root.previewing
         x: tile ? row.x + tile.x + tile.width / 2 - width / 2 : 0
         y: root.implicitHeight + 6
@@ -191,7 +253,7 @@ Item {
         Text {
             id: tipText
             anchors.centerIn: parent
-            text: parent.tile ? (parent.tile.app.entry?.name ?? parent.tile.app.appId) : ""
+            text: parent.tile?.label ?? ""
             color: Theme.text
             font { family: Theme.font; pointSize: Theme.pt(11.5); weight: Font.Medium }
         }

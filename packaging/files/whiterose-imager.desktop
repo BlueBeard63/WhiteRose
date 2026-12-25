@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Disk imager
+GenericName=USB image writer
+Comment=Write ISO or IMG files to USB drives, and manage Ventoy sticks
+Exec=whiterose-imager
+Icon=whiterose-imager
+Terminal=false
+Type=Application
+Categories=Utility;System;
+Keywords=usb;iso;img;image;write;flash;bootable;ventoy;drive;
+StartupNotify=true

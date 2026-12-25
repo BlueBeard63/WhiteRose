@@ -6,8 +6,11 @@ use std::{
     io::Read,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use smithay::wayland::selection::{
@@ -47,16 +50,66 @@ pub fn write_offer(data: Arc<Vec<(String, Vec<u8>)>>, mime: String, fd: OwnedFd)
 }
 
 /// Result of reading one selection, sent back to the main loop.
-pub struct Captured(pub Option<Content>);
+pub struct Captured {
+    pub generation: u64,
+    pub content: Option<Content>,
+    /// Prepared on the reader thread, including image reads and file checks.
+    /// Screenshots are already offered and needn't be offered again.
+    pub payloads: Option<Vec<(String, Vec<u8>)>>,
+}
 
 /// How long an app gets to hand over its clipboard data.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_FORMATS: usize = 16;
+const MAX_RETAINED: usize = 32 * 1024 * 1024;
+
+struct ReadPermit(Arc<AtomicUsize>);
+
+impl ReadPermit {
+    fn acquire(reads: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut active = reads.load(Ordering::Acquire);
+        loop {
+            if active >= 2 {
+                return None;
+            }
+            match reads.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(reads.clone())),
+                Err(n) => active = n,
+            }
+        }
+    }
+}
+
+impl Drop for ReadPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Reads at most `limit` bytes; None if the data is larger (not stored) or unreadable.
+#[cfg(test)]
 fn read_capped(mut r: impl Read, limit: usize) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let n = r.by_ref().take(limit as u64 + 1).read_to_end(&mut buf).ok()?;
     (n <= limit).then_some(buf)
+}
+
+fn read_until(mut reader: UnixStream, limit: usize, deadline: Instant) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+        reader.set_read_timeout(Some(left)).ok()?;
+        let count = chunk.len().min(limit + 1 - bytes.len());
+        let n = reader.read(&mut chunk[..count]).ok()?;
+        if n == 0 {
+            return Some(bytes);
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() > limit {
+            return None;
+        }
+    }
 }
 
 fn ext_for(mime: &str) -> &'static str {
@@ -105,19 +158,34 @@ impl WhiteRose {
     }
 
     /// A client set the clipboard: read and record it.
-    pub fn capture_clipboard(&mut self, mimes: Vec<String>) {
+    pub fn capture_clipboard(&mut self, mimes: Vec<String>, generation: u64) {
         // Clipboard history turned off (Settings > Privacy): copying still
         // works, nothing is remembered.
-        if !self.clipboard_history_on {
+        if !self.clipboard_history_on || generation != self.clipboard_generation {
             return;
         }
         let Some(choice) = clipboard::choose(&mimes) else { return };
-        let Ok((reader, writer)) = UnixStream::pair() else { return };
-        if reader.set_read_timeout(Some(READ_TIMEOUT)).is_err() {
-            return;
+        let Some(permit) = ReadPermit::acquire(&self.clipboard_reads) else { return };
+        // History is deliberately simplified; the LIVE selection is not.
+        // Retain every offered representation before taking ownership, or
+        // leave the original source alone (HTML, office/design formats, cut).
+        let mut formats = vec![choice.mime().to_string()];
+        for mime in &mimes {
+            if !formats.contains(mime) {
+                formats.push(mime.clone());
+            }
         }
-        if !self.read_clipboard(choice.mime().to_string(), OwnedFd::from(writer)) {
-            return;
+        let retain_all = formats.len() <= MAX_FORMATS;
+        if !retain_all {
+            formats.truncate(1);
+        }
+        let mut readers = Vec::new();
+        for mime in formats {
+            let Ok((reader, writer)) = UnixStream::pair() else { return };
+            if !self.read_clipboard(mime.clone(), OwnedFd::from(writer)) {
+                return;
+            }
+            readers.push((mime, reader));
         }
         // The owning app only starts writing once it receives the request.
         let _ = self.display_handle.flush_clients();
@@ -125,14 +193,36 @@ impl WhiteRose {
         let tx = self.clipboard_tx.clone();
         let images = self.clipboard_images_dir();
         std::thread::spawn(move || {
-            let content = read_capped(reader, choice.limit()).and_then(|d| to_content(&choice, &d, &images));
-            let _ = tx.send(Captured(content));
+            let _permit = permit;
+            let deadline = Instant::now() + READ_TIMEOUT;
+            let mut budget = MAX_RETAINED;
+            let mut content = None;
+            let mut payloads = Vec::new();
+            let mut complete = retain_all;
+            for (i, (mime, reader)) in readers.into_iter().enumerate() {
+                let limit = budget.min(if i == 0 { choice.limit() } else { clipboard::MAX_IMAGE });
+                match read_until(reader, limit, deadline) {
+                    Some(bytes) => {
+                        budget -= bytes.len();
+                        if i == 0 {
+                            content = to_content(&choice, &bytes, &images);
+                        }
+                        payloads.push((mime, bytes));
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(Captured { generation, content, payloads: complete.then_some(payloads) });
         });
     }
 
     /// Puts the compositor's own data on the clipboard (a screenshot, a
     /// history entry), for Wayland and X11 apps alike.
     pub fn offer_clipboard(&mut self, payloads: Vec<(String, Vec<u8>)>) {
+        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
         let mimes: Vec<String> = payloads.iter().map(|(m, _)| m.clone()).collect();
         set_data_device_selection(&self.display_handle, &self.seat, mimes.clone(), Offer::Data(Arc::new(payloads)));
         self.xwayland.clipboard = Some(mimes.clone());
@@ -164,7 +254,16 @@ impl WhiteRose {
 
     /// Main-loop side of a finished capture.
     pub fn clipboard_captured(&mut self, captured: Captured) {
-        let Some(content) = captured.0 else { return };
+        if captured.generation != self.clipboard_generation || !self.clipboard_history_on {
+            return;
+        }
+        let Some(content) = captured.content else { return };
+        // Keep the selection alive after a short-lived source (e.g. wl-copy
+        // invoked by a terminal) exits. No keyboard shortcut is needed to
+        // promote the newest copy out of history before it can be pasted.
+        if let Some(payloads) = captured.payloads {
+            self.offer_clipboard(payloads);
+        }
         let (_, evicted) = self.clipboard.add(content, now());
         self.after_clipboard_change(evicted);
     }
@@ -176,8 +275,9 @@ impl WhiteRose {
         }
         let tx = self.clipboard_tx.clone();
         let images = self.clipboard_images_dir();
+        let generation = self.clipboard_generation;
         std::thread::spawn(move || {
-            let _ = tx.send(Captured(store_image(&images, "image/png", &png)));
+            let _ = tx.send(Captured { generation, content: store_image(&images, "image/png", &png), payloads: None });
         });
     }
 
@@ -186,9 +286,7 @@ impl WhiteRose {
         for f in unused_images {
             let _ = std::fs::remove_file(images.join(f));
         }
-        if let Err(e) = clipboard::save(&self.clipboard_dir, &self.clipboard) {
-            tracing::warn!(%e, "saving clipboard history failed");
-        }
+        self.clipboard_saver.save(self.clipboard_dir.clone(), self.clipboard.clone());
         self.clipboard_sync();
     }
 
@@ -232,12 +330,19 @@ impl WhiteRose {
     }
 
     pub fn clipboard_delete(&mut self, id: u64) {
+        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
         let unused = self.clipboard.remove(id);
         self.after_clipboard_change(unused);
     }
 
     pub fn clipboard_clear(&mut self) {
+        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
         let unused = self.clipboard.clear();
+        self.after_clipboard_change(unused);
+    }
+
+    pub fn clipboard_set_limit(&mut self, keep: usize) {
+        let unused = self.clipboard.set_limit(keep);
         self.after_clipboard_change(unused);
     }
 
@@ -291,6 +396,18 @@ mod tests {
     fn reads_within_the_cap_and_rejects_larger() {
         assert_eq!(read_capped(&b"hello"[..], 5), Some(b"hello".to_vec()));
         assert_eq!(read_capped(&b"hello!"[..], 5), None, "over the cap: not stored at all");
+    }
+
+    #[test]
+    fn clipboard_read_workers_are_bounded_and_release_their_slots() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let first = ReadPermit::acquire(&reads).unwrap();
+        let second = ReadPermit::acquire(&reads).unwrap();
+        assert!(ReadPermit::acquire(&reads).is_none());
+        drop(first);
+        assert!(ReadPermit::acquire(&reads).is_some());
+        drop(second);
+        assert_eq!(reads.load(Ordering::Acquire), 0);
     }
 
     #[test]

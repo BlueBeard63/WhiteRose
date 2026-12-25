@@ -99,6 +99,19 @@ function tildify(path, home) {
     return home && path.indexOf(home) === 0 ? "~" + path.slice(home.length) : path;
 }
 
+// The command scanner already sorts/deduplicates its newline-delimited output.
+// Compact the split array in place: avoid a callback per PATH entry and a
+// second array, without trimming command names or changing their order.
+function parseCommands(text) {
+    var names = text.split("\n"), kept = 0;
+    for (var i = 0; i < names.length; i++) {
+        var name = names[i];
+        if (name !== "" && name.charAt(0) !== ".") names[kept++] = name;
+    }
+    names.length = kept;
+    return names;
+}
+
 // Programs on $PATH whose name starts with the query (or has a part after a
 // "-" or "." that does), best first. A match in the middle ("ht" in
 // "ethtool") is noise among thousands of programs. `commands` is the list of
@@ -206,4 +219,24 @@ function results(s) {
     if (cat === "all" && (s.commands || []).indexOf(q.split(/\s+/)[0]) >= 0)
         out.push({ kind: "cmd", cmd: q, terminal: false });
     return { items: out, grid: 0 };
+}
+
+// The overview's search: open windows whose title or app id matches
+// `query` (not by scattered letters: titles are long), best first.
+// windows: the compositor's [{ id, app_id, title }].
+function rankWindows(query, windows, limit) {
+    var q = (query || "").trim();
+    if (!q) return [];
+    var out = [];
+    (windows || []).forEach(function (w) {
+        var s = Math.max(score(q, w.title || ""), score(q, w.app_id || ""));
+        if (s > 30) out.push({ kind: "window", window: w, score: s });
+    });
+    out.sort(function (x, y) { return y.score - x.score; });
+    return out.slice(0, limit || 5);
+}
+
+// The heading a result goes under in the overview.
+function sectionOf(kind) {
+    return ({ window: "Windows", app: "Apps", file: "Files", cmd: "Commands", calc: "Calculator" })[kind] || "";
 }

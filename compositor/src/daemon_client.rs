@@ -120,22 +120,35 @@ impl WhiteRose {
         }
     }
 
-    fn daemon_message(&mut self, v: &Value) {
+    /// A message from whiterosed (settings). Also driven by tests.
+    pub fn daemon_message(&mut self, v: &Value) {
         let (mut displays, mut keyboard, mut shortcuts, mut idle, mut layout) = (false, false, false, false, false);
         let mut take = |state: &mut WhiteRose, key: &str, value: &Value| {
             displays |= state.set_display_setting(key, value);
             idle |= state.idle_setting(key, value);
-            layout |= state.layout_setting(key, value);
+            // A per-activity key: the current activity's value of it.
+            let own = state.activities_setting(key, value);
+            layout |= state.layout_setting(key, own.as_ref().unwrap_or(value));
             state.rules_setting(key, value);
             state.pointer_setting(key, value);
             shortcuts |= state.scratchpads_setting(key, value);
             state.switcher_setting(key, value);
+            state.animation_setting(key, value);
+            state.gestures_setting(key, value);
+            state.overview_setting(key, value);
+            if key == "windows.workspaces.dynamic" {
+                state.dynamic_workspaces = value.as_bool().unwrap_or(false);
+            }
             // Apps kept running when memory runs out (app_scope.rs).
             if key == "memory.protected" {
                 state.memory_protected = serde_json::from_value(value.clone()).unwrap_or_default();
             }
             if key == "privacy.clipboardHistory" {
+                state.clipboard_generation = state.clipboard_generation.wrapping_add(1);
                 state.clipboard_history_on = value.as_bool().unwrap_or(true);
+            }
+            if key == "privacy.clipboardKeep" {
+                state.clipboard_set_limit(value.as_u64().unwrap_or(crate::clipboard::MAX_ENTRIES as u64) as usize);
             }
             let (k, s) = state.keyboard_setting(key, value);
             keyboard |= k;

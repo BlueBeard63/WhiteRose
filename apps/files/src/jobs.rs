@@ -3,6 +3,8 @@
 //! (one at a time is quicker on one disk), trash and delete go straight
 //! away. `jobs` (JSON) is what the transfer panel shows; a job waiting on a
 //! clash has `conflict` set until `answer` is called.
+// Qt invokable methods use flat parameters; the bridge rejects per-method lint attributes.
+#![allow(clippy::too_many_arguments)]
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -303,23 +305,23 @@ pub mod qobject {
         #[cxx_name = "copyFetched"]
         fn copy_fetched(self: Pin<&mut Ops>, path: QString, result: QString);
 
-        /// A folder on a network drive listed in the background (Fs.list's
-        /// answer, without the window waiting on the server); `folderListed`
-        /// brings it with the request (to drop answers for folders left).
+        /// Any folder listed off the UI thread, with a request id so changing
+        /// path, sort or filters cannot apply a stale result.
         #[qinvokable]
         #[cxx_name = "listFolder"]
         fn list_folder(
             self: &Ops,
+            owner: &QString,
             path: &QString,
             hidden: bool,
             sort: &QString,
             descending: bool,
             icon_size: i32,
             folders: &QString,
-        );
+        ) -> i32;
         #[qsignal]
         #[cxx_name = "folderListed"]
-        fn folder_listed(self: Pin<&mut Ops>, path: QString, result: QString);
+        fn folder_listed(self: Pin<&mut Ops>, id: i32, path: QString, result: QString);
         /// Fs.stamp in the background (a network drive's change check).
         #[qinvokable]
         #[cxx_name = "folderStamp"]
@@ -338,12 +340,13 @@ pub mod qobject {
         fn git_status(self: Pin<&mut Ops>, dir: QString, result: QString);
 
         /// Mounts a plugged-in drive in the background (the desktop may ask for
-        /// your password); `driveDone` brings {device, path} or {device, error}.
+        /// your password). Returns a request id; `driveDone` includes it,
+        /// so only the requesting window/pane opens the mounted drive.
         #[qinvokable]
-        fn mount(self: &Ops, device: &QString);
+        fn mount(self: &Ops, device: &QString) -> i32;
         /// Unmounts and powers off a drive, likewise.
         #[qinvokable]
-        fn eject(self: &Ops, device: &QString);
+        fn eject(self: &Ops, device: &QString) -> i32;
         #[qsignal]
         #[cxx_name = "driveDone"]
         fn drive_done(self: Pin<&mut Ops>, result: QString);
@@ -490,6 +493,11 @@ fn folder_size(dir: &Path, still: &dyn Fn() -> bool) -> Option<(u64, u64)> {
 
 fn q(v: Value) -> QString {
     QString::from(v.to_string().as_str())
+}
+
+fn drive_request_id() -> i32 {
+    static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn kind_name(k: Kind) -> &'static str {
@@ -1031,42 +1039,46 @@ impl qobject::Ops {
         });
     }
 
-    pub fn mount(&self, device: &QString) {
+    pub fn mount(&self, device: &QString) -> i32 {
+        let id = drive_request_id();
         let device = device.to_string();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let r = match crate::places::mount(&device) {
                 Ok(p) => {
                     crate::log::info(&format!("mounted {device} at {p}"));
-                    json!({"device": device, "action": "mount", "path": p})
+                    json!({"id": id, "device": device, "action": "mount", "path": p})
                 }
                 Err(e) => {
                     crate::log::warn(&format!("couldn't mount {device}: {e}"));
-                    json!({"device": device, "action": "mount", "error": e})
+                    json!({"id": id, "device": device, "action": "mount", "error": e})
                 }
             }
             .to_string();
             let _ = thread.queue(move |mut obj| obj.as_mut().drive_done(QString::from(r.as_str())));
         });
+        id
     }
 
-    pub fn eject(&self, device: &QString) {
+    pub fn eject(&self, device: &QString) -> i32 {
+        let id = drive_request_id();
         let device = device.to_string();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let r = match crate::places::eject(&device) {
                 Ok(()) => {
                     crate::log::info(&format!("ejected {device}"));
-                    json!({"device": device, "action": "eject"})
+                    json!({"id": id, "device": device, "action": "eject"})
                 }
                 Err(e) => {
                     crate::log::warn(&format!("couldn't eject {device}: {e}"));
-                    json!({"device": device, "action": "eject", "error": e})
+                    json!({"id": id, "device": device, "action": "eject", "error": e})
                 }
             }
             .to_string();
             let _ = thread.queue(move |mut obj| obj.as_mut().drive_done(QString::from(r.as_str())));
         });
+        id
     }
 
     pub fn ask_cloud(&self, dir: &QString) {
@@ -1122,29 +1134,52 @@ impl qobject::Ops {
 
     pub fn list_folder(
         &self,
+        owner: &QString,
         path: &QString,
         hidden: bool,
         sort: &QString,
         descending: bool,
         icon_size: i32,
         folders: &QString,
-    ) {
+    ) -> i32 {
+        static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (path, sort, folders) = (path.to_string(), sort.to_string(), folders.to_string());
+        let remote = crate::places::is_remote(&path);
+        let failed_path = path.clone();
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
+        let failed_thread = self.qt_thread();
+        if !crate::workers::listings(remote).submit(owner.to_string(), id, move || {
             let r = crate::core::list_value(&path, hidden, &sort, descending, icon_size, &folders)
                 .to_string();
             let _ = thread.queue(move |mut obj| {
-                obj.as_mut()
-                    .folder_listed(QString::from(path.as_str()), QString::from(r.as_str()))
+                obj.as_mut().folder_listed(
+                    id,
+                    QString::from(path.as_str()),
+                    QString::from(r.as_str()),
+                )
             });
-        });
+        }) {
+            let _ = failed_thread.queue(move |mut obj| {
+                obj.as_mut().folder_listed(
+                    id,
+                    QString::from(failed_path.as_str()),
+                    QString::from(
+                        r#"{"ok":false,"error":"Too many folders are loading. Try again"}"#,
+                    ),
+                );
+            });
+        }
+        id
     }
 
     pub fn folder_stamp(&self, path: &QString) {
+        static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = path.to_string();
         let thread = self.qt_thread();
-        std::thread::spawn(move || {
+        let remote = crate::places::is_remote(&path);
+        let _ = crate::workers::listings(remote).submit(format!("stamp:{path}"), id, move || {
             let s = crate::core::stamp_of(&path);
             let _ = thread
                 .queue(move |mut obj| obj.as_mut().folder_stamped(QString::from(path.as_str()), s));

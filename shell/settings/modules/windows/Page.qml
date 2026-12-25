@@ -12,7 +12,8 @@ Column {
     spacing: 16
 
     readonly property string layout: Daemon.setting("windows.layout", "floating")
-    readonly property var workspaces: Daemon.setting("windows.layout.workspaces", ({}))
+    // (The current activity's: Activities.qml.)
+    readonly property var workspaces: Activities.setting("windows.layout.workspaces", ({}))
     readonly property var monitors: Daemon.setting("windows.layout.monitors", ({}))
     readonly property var choices: [
         { label: "Default", value: "" },
@@ -26,7 +27,7 @@ Column {
         const m = Object.assign({}, map ?? {});
         if (value === "") delete m[entry];
         else m[entry] = value;
-        Daemon.set(key, m);
+        Activities.save(key, m);
     }
     function monitorName(o) {
         if (o.builtin) return "Built-in display";
@@ -136,6 +137,14 @@ Column {
     Section { text: "Workspaces" }
     Card {
         SettingRow {
+            title: "Dynamic workspaces"
+            subtitle: "Remove empty workspaces and keep a blank one at the end when a slot is available. Turn off to keep all nine numbered workspaces."
+            Toggle {
+                checked: Daemon.setting("windows.workspaces.dynamic", false)
+                onToggled: v => Daemon.set("windows.workspaces.dynamic", v)
+            }
+        }
+        SettingRow {
             title: "Each workspace"
             subtitle: "Default follows the layout above; SUPER+T changes the workspace you're on"
         }
@@ -151,9 +160,12 @@ Column {
                 columns: width >= 3 * 170 + 56 ? 3 : width >= 2 * 170 + 28 ? 2 : 1
                 columnSpacing: 28
                 Repeater {
-                    model: 9
+                    // Recreate rows on renumbering so an open choice can't
+                    // apply to the slot that just took its row's number.
+                    model: Compositor.visibleWorkspaceSlots
                     delegate: Item {
                         required property int index
+                        required property int modelData
                         readonly property string n: String(index + 1)
                         width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
                         height: 44
@@ -167,16 +179,46 @@ Column {
                             anchors.right: parent.right
                             label: "Workspace " + parent.n
                             options: page.choices
-                            value: page.workspaces?.[parent.n] ?? ""
-                            onPicked: v => page.setIn("windows.layout.workspaces", page.workspaces, parent.n, v)
+                            value: page.workspaces?.[parent.modelData] ?? ""
+                            onPicked: v => page.setIn("windows.layout.workspaces", page.workspaces, parent.modelData, v)
                         }
                     }
                 }
             }
         }
+        SettingRow {
+            title: "Slide when switching"
+            subtitle: "Workspaces slide in from the side; off, they change at once"
+            Toggle { checked: Daemon.setting("animations.workspaceSwitch", true); onToggled: v => Daemon.set("animations.workspaceSwitch", v) }
+        }
     }
 
     // ---- per monitor ------------------------------------------------------------------
+    // ---- overview (Figma: "Settings - Windows · Overview") ----------------------------
+    Section { text: "Overview" }
+    Card {
+        SettingRow {
+            divider: false
+            title: "Style"
+            subtitle: "GNOME: windows spread out, with search. niri: the workspaces side by side, zoomed out"
+            Segmented {
+                value: Daemon.setting("overview.style", "gnome")
+                options: [{ label: "Off", value: "off" }, { label: "GNOME", value: "gnome" }, { label: "niri", value: "niri" }]
+                onPicked: v => Daemon.set("overview.style", v)
+            }
+        }
+        SettingRow {
+            title: "Open with SUPER"
+            subtitle: "SUPER on its own opens the overview instead of the launcher; SUPER+W always does"
+            dimmed: Daemon.setting("overview.style", "gnome") === "off"
+            Toggle {
+                enabled: Daemon.setting("overview.style", "gnome") !== "off"
+                checked: Daemon.setting("overview.superTap", false)
+                onToggled: on => Daemon.set("overview.superTap", on)
+            }
+        }
+    }
+
     Section { text: "Monitors" }
     Card {
         SettingRow {

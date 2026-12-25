@@ -14,9 +14,352 @@
 
 name: WhiteRose
 repo: BlueBeard63/WhiteRose
-version: 0.3.0
+version: 0.4.0
 
 releases:
+  - version: 0.4.0
+    date: 2026-12-25
+    title: Overview, gestures & apps
+    summary: >-
+      WhiteRose 0.4 gives you two ways to see your open windows, touchpad
+      gestures to move between workspaces, and activities to keep things like
+      work and personal projects apart. It adds Calculator, Clocks, Task
+      manager and Disk imager, makes Files more responsive, and warns about
+      memory pressure without closing apps by default.
+    added:
+      - "Overview: spread out your live windows in the GNOME style, or zoom out to side-by-side workspaces in the niri style. Switch windows, drag them to another workspace, or search windows, apps, files and settings. Pick a style or turn it off in Settings › Windows › Overview"
+      - "Touchpad gestures: swipe left or right with three fingers to switch workspaces, swipe up or pinch in to open Overview, and swipe down to close it. Reassign gestures in Settings › Mouse & touchpad or use a window rule to pass gestures to a particular app"
+      - "Activities (Settings › Activities): keep separate workspaces, dock pins, wallpaper and recent files for work, personal projects or anything else. Windows can belong to one activity or all of them. Rename or delete activities from the picker"
+      - "Dynamic workspaces (Settings › Windows › Workspaces): remove empty workspaces per activity and keep a blank one at the end when there's room. Occupied workspaces keep their windows, layouts and snap zones as the numbers change"
+      - "Calculator: standard and scientific modes, degrees or radians, editable expressions, live results and reusable history. The launcher shares the scientific calculation engine"
+      - "Clocks: alarms, named timers, a stopwatch with laps and searchable world clocks. Alarms and timers still go off when the app is closed. Choose an alarm's sound, volume and snooze, or see the next timer or alarm in the island"
+      - "Task manager: see apps grouped with their processes, sort or search by app, process or PID, and end an app with confirmation. The Performance view graphs CPU cores, memory, disks, network and graphics where available"
+      - "Disk imager: write ISO and IMG files to removable drives and read them back to check the result. Set up a Ventoy stick once, then add or remove ISOs without rewriting the drive each time"
+      - "Workspace strip (Settings › Top bar › Workspaces): show each workspace with its app icons, drag a window onto another workspace, and optionally see live previews on hover"
+      - "Window menu: right-click a window's title bar to move it to another workspace or activity. Window rules can also choose an activity and decide whether a window follows the layout or opens normally, maximised or fullscreen"
+      - "Application tray in the top bar for StatusNotifierItem and AppIndicator apps. Click to activate an app or right-click for the menu it provides"
+      - "Security Keys preview (Settings › Security Keys): enrol a primary and spare FIDO2 key and opt in separately to screen unlock, sign-in, sudo or graphical admin approvals. The key needs its PIN and a touch, and your password remains available"
+      - "Eligible removable drives mount for the desktop session, even with Files closed. An explicitly unmounted or ejected drive stays unmounted until you reconnect it"
+      - "Settings › Apps › Memory shows swap use and stalls, and can copy memory and swap measurements without app names or file paths. When swapping causes stalls, WhiteRose can try to reclaim disposable cache where the system permits it"
+    changed:
+      - "Workspaces slide when you switch. Turn off Slide when switching in Settings › Windows › Workspaces if you prefer an instant change"
+      - "New profiles start with a small set of global shortcuts: Super for the launcher, Super+L to lock, hardware keys and emergency console switching. Existing bindings carry over. Use Add shortcut in Settings › Keyboard & shortcuts to assign optional actions or your own commands"
+      - "WhiteRose shows one island warning per sustained critical memory-pressure episode and opens Task manager from it. Suspected growth no longer changes the kernel's kill order. Automatic app closure is off by default and is separate from warnings"
+      - "Files loads local and network folders in separate background worker pools, so a slow share needn't hold up local browsing. Its sidebar keeps everyday folders, bookmarks, drives and Trash in view and puts less-used destinations under More places"
+      - "Clipboard history defaults to ten copies, adjustable from 10 to 200 in Settings › Privacy. Direct paste can keep the original formats, such as HTML and file-cut markers, when a copy fits the capture limits"
+      - "Tileable windows follow the workspace layout when they open, even if the app asks to start maximised or fullscreen. Floating windows still honour those requests by default, and app window rules can override startup behaviour"
+      - "The lock screen shows your wallpaper blurred and dimmed, never live desktop windows. Overview uses the wallpaper too, and the idle island tucks into the top bar while Overview is open"
+      - "Hidden windows are told when they can stop drawing, and the shell avoids updating hidden clocks and notifications. This doesn't put background downloads or music on hold"
+      - "Settings expands module controls in place and unloads collapsed sections. Keyboard & shortcuts shows assigned shortcuts and accepts shell syntax in custom commands"
+    fixed:
+      - "Native dialogs and portal file choosers float above and centre on the window that opened them, including in fullscreen. Closing a dialog returns focus, and file choosers use the app's requested button label"
+      - "Windows dragged across monitors in Overview move to the destination monitor and workspace. A window straddling differently scaled monitors now keeps one preferred display for scaling"
+      - "Choosing a tiled layout brings maximised windows into the tiles without a manual restore. True fullscreen, such as a video or F11, stays fullscreen until you leave it"
+      - "Tapping Super no longer leaves apps acting as if the key is still held. In Overview, Super focuses search without clearing what you've typed"
+      - "Paste works after the app you copied from closes, provided WhiteRose could retain the copy. Clipboard history writes no longer block copying, and helpers such as wl-copy can use the clipboard without opening a window"
+      - "Task manager and memory protection now include Snap apps such as Firefox. Apps launched from Files get their own accounting and protection instead of inheriting Files' group. A stale warning can't close a replacement app, and Close no longer escalates to Force end"
+      - "Files keeps saved network and cloud drives expanded in the sidebar, opens a newly mounted drive only in the pane that requested it, and exposes column names, paths and selection to assistive technology"
+      - "Notepad opens files as tabs in the existing window without losing unsaved edits. Untouched documents and edits undone back to the saved text no longer show as modified"
+      - "Island views open on the active monitor instead of competing for keyboard focus across displays. Lock screen controls no longer overlap on short displays"
+    notes: |
+      **Upgrading from 0.3 or a 0.4 alpha:** Open Settings › Updates ›
+      Releases to install 0.4.0. Your saved settings and shortcuts carry
+      over. Fixed nine-workspace mode remains the default; Activities and
+      Dynamic workspaces are opt-in. If you use both, the workspace numbers
+      shown in the current activity are the ones used by shortcuts and window
+      rules. Activities don't restore open windows after a restart.
+
+      If you previously enabled automatic app closure, that choice carries
+      over too. Turn off **Close apps when memory runs out** in Settings ›
+      Apps › Memory for warning-only behaviour. The system can still run
+      out of memory, and a compositor crash still disconnects graphical apps.
+
+      **Security Keys is still a preview and is off by default.** Installation
+      doesn't change your existing authentication setup. Ubuntu 26.04 can set
+      up reviewed GDM, sudo and polkit configurations; other distributions and
+      customised setups need administrator review. Two-key recovery and live
+      sign-in haven't been verified end to end. Test on a recoverable machine
+      or VM, keep an administrator session open and check password fallback
+      with both keys unplugged. See the [Security Keys setup and recovery guide](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/SECURITY-KEYS.md).
+
+      Task manager's network graphs show interfaces, not per-app traffic.
+      Disk imager verifies what was written, not whether an image will boot.
+      The first Ventoy setup needs an internet connection.
+
+      The [changelog](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/CHANGELOG.md)
+      has the individual alpha notes, including the opt-in developer diagnostics.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.9
+    date: 2026-12-24
+    title: Quieter background work and safer performance diagnostics (alpha)
+    summary: >-
+      This alpha removes unnecessary shell and daemon work, makes local
+      development jobs share a bounded resource budget, and adds opt-in tools
+      for investigating responsiveness and retained memory.
+    added:
+      - "Developer diagnostics: opt-in bounded compositor frame timing, daemon profiling and private shell/QML traces. Profiling stays off in normal sessions"
+      - "Private daily-use, overnight and Office-retention benchmark tools with generated fixtures, memory breakdowns, explicit stop conditions and independent supervision"
+      - "An experimental startup-only Office allocator probe with PID-addressed Unix transport, verified process identity and four bounded snapshots"
+    changed:
+      - "Hidden clock and notification presentation avoids unnecessary updates while visible clocks, alarms and notification behavior remain active"
+      - "The daemon avoids redundant state broadcasts while preserving initial state delivery and event ordering"
+      - "Launcher command filtering uses fewer intermediate allocations without changing the command inventory or matching behavior"
+      - "Unloaded island views no longer track animated centering geometry; selected and fading-out views keep their existing positioning and lifetime"
+      - "Routine local build, test and UI-test commands share a default two-worker CPU and I/O budget instead of competing without bounds"
+    fixed:
+      - "Office benchmark failures retain protocol, action-stage and process-exit evidence; cleanup keeps owned process-group leaders reserved until signalling is complete"
+      - "The optional allocator probe connects once to the contained, ready Office server rather than accepting an obsolete startup connection"
+      - "Frame-stat snapshots avoid the lazy-evaluation pattern rejected by newer Rust Clippy while keeping unobserved deadline ratios unavailable, not zero"
+      - "Container CI jobs trust only their mounted checkout before running project commands, avoiding Git ownership errors"
+    notes: |
+      These are targeted work reductions and diagnostic tools, not a completed
+      performance overhaul. Diagnostics and benchmarks must be started
+      explicitly; installing this release does not start a study or change
+      application preferences, compositor scheduling, kernel, swap or power
+      policy.
+
+      Short headless/nested shell captures and a bounded Office allocator smoke
+      check passed. Retained LibreOffice anonymous memory and native-thread
+      growth remain under investigation; this release does not claim a
+      LibreOffice leak fix. A mixed-app overnight study stopped at its memory
+      pressure guard and remains incomplete, not an eight-hour stability pass.
+      Physical-display timing, sustained stability and comparative power
+      qualification remain separate work. Benchmark limits and stop conditions
+      are unchanged.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.8
+    date: 2026-12-20
+    title: Lock screen and Overview fixes (alpha)
+    summary: >-
+      This follow-up to alpha.7 fixes overlapping lock-screen controls, restores
+      the frosted wallpaper, and tucks the idle island into the bar in Overview.
+    fixed:
+      - "On the lock screen, the clock, password field, security-key button, PIN prompt and status messages no longer overlap on short displays"
+      - "The lock screen blurs and dims your configured wallpaper. If blur is unavailable, the wallpaper stays visible and dimmed. Live desktop windows never show behind the lock screen"
+      - "The idle island tucks into the top bar in both GNOME-style and niri-style Overview, even on an empty workspace, and returns to its normal behavior when you leave"
+    notes: |
+      These fixes change presentation only. Password, fingerprint and
+      security-key authentication are unchanged. Security Keys remains an
+      opt-in preview.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.7
+    date: 2026-12-20
+    title: Dynamic workspaces, better window startup, and Security Keys preview (alpha)
+    summary: >-
+      The seventh 0.4 alpha adds optional dynamic workspaces and a Security Keys
+      preview. New windows follow their tiled layout, dialogs stay above the apps
+      that opened them, and memory warnings interrupt you only when pressure
+      stays critical.
+    added:
+      - "Dynamic workspaces (Settings › Windows › Workspaces) remove empty workspaces separately in each activity. Occupied workspaces renumber without losing their tiles, layout or snap zones. Minimized windows and hidden tabs still count"
+      - "Security Keys preview (Settings › Security Keys): enroll a primary and spare FIDO2 key, then opt in separately to screen unlock, sign-in, sudo or graphical admin approvals. A key requires its PIN and a touch, and your password remains available"
+      - "Window rules now distinguish Follow layout, Open normally and As it asks from explicit Maximised and Full screen. These choices apply at startup; you can still maximize or go fullscreen afterwards"
+      - "Settings › Apps › Memory can turn memory pop-ups off and copy memory and swap measurements without app names or file paths"
+    changed:
+      - "Routine memory and swap activity stays in Settings and Task manager. The island shows one warning per sustained critical episode and opens Task manager rather than suggesting an app to close. Automatic closure is a separate option and remains off by default"
+      - "Tileable windows follow the workspace layout at startup instead of taking over the screen when they ask to maximize or go fullscreen before drawing. Floating windows still honor those requests by default"
+      - "In dynamic mode, the bar labels the trailing empty workspace when there is room among the nine slots. Shortcuts, move targets and window rules use the displayed numbers; a rule for a number that is not shown opens on the current workspace"
+      - "Agenda still has its module toggle and shortcut. Settings search now opens Calendar & weather instead of an extra Agenda page"
+    fixed:
+      - "Native dialogs and portal file choosers open floating and centered over their parent, including fullscreen parents. Closing a dialog returns focus to its parent"
+      - "The portal chooser uses the app's requested button label, such as Export, and is listed separately from normal Files windows"
+      - "If the current dynamic workspace disappears, the nearest occupied workspace takes focus. Workspace renumbering cancels stale strip previews and drops rather than targeting a different workspace"
+      - "Collapsed Settings modules no longer leave blank space behind. Expanded controls are inset, and Open full page no longer requires a menu"
+    notes: |
+      Fixed nine-workspace mode remains the default, including on upgrades.
+      Turning dynamic mode off restores the fixed numbering without rewriting your
+      saved layouts or snap zones.
+
+      **Security Keys is an opt-in preview.** Enroll two distinct physical keys
+      before enabling an authentication option. On Ubuntu 26.04, Settings can
+      set up reviewed GDM sign-in, sudo and polkit configurations; customized
+      setups and other distributions need administrator review. Installing this
+      release does not change your existing PAM stacks. SSH, disk unlock and the
+      login keyring are unchanged.
+
+      A physical YubiKey passed isolated enrollment and PAM verification with a
+      PIN and touch. Two-key recovery and live system sign-in have not been
+      tested end to end. Use a recoverable test machine or VM, keep an independent
+      administrator session open, and verify password fallback with both keys
+      unplugged. See the [Security Keys setup and recovery guide](https://github.com/BlueBeard63/WhiteRose/blob/v0.4-release/SECURITY-KEYS.md).
+
+      Transparent compositor crash recovery ([#84](https://github.com/BlueBeard63/WhiteRose/issues/84))
+      and the animation overhaul ([#66](https://github.com/BlueBeard63/WhiteRose/issues/66))
+      are not part of this alpha.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.6
+    date: 2026-12-17
+    title: Safer memory protection and responsive file browsing (alpha)
+    summary: >-
+      The sixth 0.4 alpha starts the resource-management and compatibility work:
+      Snap workloads are included in memory protection, warnings no longer
+      change the kernel's kill order, folder listings run off the window thread,
+      and retained clipboard copies preserve their original formats.
+    changed:
+      - "Clipboard history defaults to the ten most recent copies. The saved cap is enforced on startup, and unused clipboard image files are removed; a larger history remains an explicit Privacy setting"
+      - "Memory warnings are observational: suspected growth no longer raises an app's OOM score, and suspicion clears when the workload changes"
+      - "Automatic app closure remains opt-in and waits for sustained critical pressure. A warning's Close action no longer silently escalates to Force end"
+      - "Files lists local folders, ancestor columns and recent files in the background. Separate bounded local and network worker pools prevent a slow share from creating a thread per refresh; superseded queued requests are skipped and stale results are ignored"
+      - "Memory pressure without a sufficiently large unprotected app produces a system-level warning instead of blaming a small app. Growth warnings explain that background growth is not necessarily a leak"
+    fixed:
+      - "Snap apps such as Firefox and Teams were omitted from memory protection and Task manager's app grouping"
+      - "Memory-close actions now use the same scope-identity and pidfd safety checks as Task manager, recheck protection, and reject stale warnings targeting a replacement scope"
+      - "Programs opened from Files now launch through the compositor into their own app scopes instead of inheriting Files' group. Every known terminal receives launch-time protection, not just the default terminal"
+      - "Retaining clipboard copies no longer replaces HTML, application-specific formats or file-cut markers with a simplified history entry"
+      - "Clipboard capture has bounded concurrent readers, format count, retained bytes and a shared deadline. Incomplete or oversized offers stay with their original source rather than being replaced with a partial copy"
+      - "Release creation pins its tag to the exact checked commit instead of GitHub's default branch, rejects existing tags, and checks for dirty or changed source before building and publishing"
+    notes: |
+      This is the first resource-safety pass, not a completed performance overhaul.
+      It does not change zram, swap, swappiness, system-wide caches or installed apps.
+      Automatic app closure remains off by default; saved choices carry over.
+
+      Rich clipboard formats are retained for direct paste when they fit the capture
+      limits. Clipboard history remains a simplified text, image or file entry.
+      Opening a history entry does not restore application-specific formats.
+
+      Screen-sharing portals, broader session/autostart integration, incremental
+      file models and GPU-preview optimization remain follow-up work. No toolkit
+      replacement is included.
+
+      Compositor crash recovery and application persistence are tracked in issue #84.
+      Their current boundaries and remaining investigation are documented in
+      docs/compositor-recovery.md; transparent app reconnection is not implemented.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.5
+    date: 2026-12-08
+    title: Desktop fixes, the application tray and faster Files (alpha)
+    summary: >-
+      The fifth 0.4 alpha adds an application tray, makes automatic app closure opt-in, and brings faster file listings with a quieter sidebar. It also fixes SUPER handling, mixed-scale monitors, overview dragging, fullscreen and tiling transitions, clipboard helpers and removable-drive navigation.
+    added:
+      - "An application tray in the top bar for StatusNotifierItem and AppIndicator apps. Click an icon to activate the app, or right-click for its own menu. Settings › Top bar can hide the tray"
+      - "Eligible removable drives mount automatically for the desktop session, even when Files is closed. Closing Files leaves them mounted; use Eject when you're finished. A drive you explicitly unmount or eject is not mounted again until you reconnect it"
+      - "Swap-pressure monitoring and bounded disposable-cache reclaim when active swapping causes stalls and the system permits it. Settings › Apps › Memory shows swap use, whether it is causing stalls, and whether relief is available"
+    changed:
+      - "Memory protection warns by default instead of closing apps. Automatic closure during critical memory pressure is now off by default, with clearer controls in Settings and Task manager"
+      - "Files keeps everyday folders, bookmarks, drives and Trash in the sidebar. Start, Storage, Clean up, Containers where available, connection actions and the tags switch are under More places; Shelf appears when it holds files. Column browsing stays"
+      - "This computer, plugged-in drives and saved or mounted network/cloud drives stay expanded in the sidebar, including when an older profile had the Drives or Network sections folded"
+      - "Files identifies filename types much faster by preparing MIME patterns once and avoiding repeated allocations while matching. Unchanged sidebar polls no longer replace the same rows, and hidden sidebars stop polling"
+    fixed:
+      - "Opening the niri-style overview on a GPU-backed desktop could freeze the compositor while drawing workspace wallpapers. Its renderer no longer tries to lock the same layer map twice, and changing overview style refreshes the shell immediately"
+      - "Tapping SUPER could leave apps behaving as though the key was still held. Its release now reaches the app before the launcher takes focus"
+      - "Pressing SUPER while the overview is open focuses its search instead of opening the island launcher. Repeated taps keep the query, and the niri-style overview offers search on demand without taking its arrow keys or Enter"
+      - "Windows spanning monitors with different scales could receive conflicting scale updates. Each window now keeps one preferred output for its scale and transform"
+      - "Dragging windows between monitors in the overview now transfers their monitor ownership as well as their workspace, including maximized and fullscreen windows. Releasing a drag outside the outputs cancels it cleanly"
+      - "Choosing a tiled layout now brings maximized windows into the tiles without a manual restore. True fullscreen, such as F11 or video playback, stays fullscreen until you leave it"
+      - "Window previews and the bar keep receiving frame updates in the overview even when a fullscreen app normally covers the monitor"
+      - "Clipboard helpers without an application window, such as wl-copy, can now read and set the clipboard through the data-control protocol"
+      - "Mounting a drive from Files only opens it in the pane that requested it. Other windows and tabs stay where they are, and navigating elsewhere while it mounts cancels the automatic navigation"
+      - "Files' column rows now expose their names, paths and selection to assistive technology"
+    notes: |
+      This is still an alpha. The wider interaction and motion rework, a possible Files toolkit change, and the investigation into long-session slowdowns are not complete.
+
+      Your settings carry over, including any saved choice to close apps automatically. To use warning-only memory protection, turn off Close apps when memory runs out in Settings › Apps › Memory. With it off, WhiteRose will not close apps to relieve pressure, but the system can still run out of memory.
+
+      Swap relief does not reset or empty swap, clear system-wide caches, request administrator access, or close apps just because swap is full. If cache reclaim is unavailable, WhiteRose reports that rather than bypassing the restriction.
+
+      Tray menus come from the apps themselves. Quit or Exit is available only when the app supplies it; the tray does not force-kill apps.
+
+      Once published, this alpha can be installed from Settings › Updates › Releases with Pre-releases enabled, or with its release's `install.sh`.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.4
+    date: 2026-11-28
+    title: Calculator, Clocks, Task manager and Disk imager (alpha)
+    summary: >-
+      The fourth 0.4 alpha brings all four new apps: Calculator, Clocks, Task manager and Disk imager, plus activity, clipboard and Notepad fixes. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+    added:
+      - "Calculator: standard and scientific modes, degrees or radians, editable expressions, live results and saved history with reuse and copy"
+      - "Clocks: named timers, alarms with repeat days and snooze, a stopwatch with laps, and world clocks with city or timezone search. Timers and alarms keep going with the app closed, with sound and critical notifications"
+      - "Task manager: your apps grouped with their processes, with CPU, memory and disk use for each. Search by app, process or PID, sort the columns, and pause updates to read them"
+      - "Disk imager: write an ISO or IMG to a USB drive, then read it back to check it matches. Only removable drives are offered, never your system disk, and writing asks for your password"
+      - "Task manager's Performance view: a minute of history for each CPU core, memory, disks, network interfaces and graphics (where the driver reports it)"
+      - "End an app, or force-end one that won't respond, each with its own confirmation. Task manager's Memory protection shows which apps are protected or at risk, and edits the same settings as Settings › Apps › Memory"
+      - "Ventoy in Disk imager: set a stick up once, then add and remove ISOs on it and pick one at boot, without erasing it again"
+      - "Choose each alarm's chime or your own audio, volume, snooze length, ring duration and gradual volume, with a preview. Set defaults for new alarms without changing existing ones"
+      - "The idle island shows the next timer, stopwatch or alarm on the active monitor. Click its readout to open Clocks on the right view"
+      - "Launcher calculations now understand more scientific functions, inverse trigonometry and factorial, using the same safe engine as Calculator"
+      - "Rename or delete an activity from the SUPER+SHIFT+A picker: hover a card for its pencil and trash. The first activity stays, and deleting one brings its windows to the current activity"
+      - "Settings › Privacy sets how many clipboard copies to keep (10 to 200)"
+    fixed:
+      - "After copying from some apps, Ctrl+V pasted nothing until you opened the clipboard (SUPER+V) and picked the copy. The desktop now holds onto each copy, so Ctrl+V pastes the newest one straight away, even once the app that made it has closed"
+      - "Copying could briefly stutter the desktop once the clipboard held a lot: the history is now written in the background, off the path that handles your copy"
+      - "With more than one monitor, opening the note (SUPER+SHIFT+N), the agenda (SUPER+A) or the launcher could flash open and close at once, as each screen's island fought over the keyboard. Island views now open on the screen in use — the focused window's, else the one under the pointer — and only that island takes the keyboard"
+      - "Opening a file in Notepad now adds it to the existing window instead of opening another window with all the previous tabs. Reopening a file selects its tab without losing unsaved edits"
+      - "Notepad no longer marks untouched documents as modified. Undoing back to the saved text clears the unsaved marker, and a blank new tab says New document instead of Not saved yet"
+    notes: |
+      With 0.3.0 or an earlier 0.4 alpha and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Your settings carry over.
+
+      Disk imager refuses a drive that's mounted, so unmount it in Files first (don't eject it, or it disappears from the list). Setting up Ventoy downloads it the first time (about 20 MB), so it needs an internet connection. A drive that matches its image after writing still only boots if the image itself is bootable.
+
+      Task manager can't yet tell how much network or graphics each app uses; it shows those as unavailable rather than guessing.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.3
+    date: 2026-11-17
+    title: Glass and quieter hidden apps (alpha)
+    summary: >-
+      The third 0.4 alpha: the overview and lock screen show your wallpaper through glass, apps out of sight are told to rest, and the cursor, the overview's close button and SSH from Ghostty work as they should. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+    changed:
+      - "The overview shows your wallpaper dimmed behind it instead of plain black, in both the GNOME-style and niri-style overviews"
+      - "The lock screen shows your wallpaper blurred and dimmed instead of plain black"
+      - "Windows out of sight (on another workspace or activity, minimized, a background tab or a hidden scratchpad) are told they're suspended, so apps like Firefox, Chrome and GTK apps stop drawing and slow down until you come back. Music and downloads keep going"
+    fixed:
+      - "The close button on a window in the overview couldn't be clicked: moving onto it lost the window, and the click closed the overview instead"
+      - "The cursor could stay a resize arrow or a hand after moving quickly off an app's edge or a link"
+      - "Over SSH from Ghostty, clear, htop and nano didn't work on the other machine. Installing Ghostty from Settings › Apps now turns on its SSH support, which copies Ghostty's terminal description to the machine you connect to"
+    notes: |
+      With 0.3.0 or an earlier 0.4 alpha and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Your settings carry over.
+
+      On Ubuntu the lock screen's blur needs `qml6-module-qtquick-effects`, which this release's package installs.
+
+      Not in this alpha yet: the task manager, disk imager, clocks and calculator.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.2
+    date: 2026-11-16
+    title: Overview fix (alpha)
+    summary: >-
+      The second 0.4 alpha: windows in the overview are drawn at their spread size again. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+    fixed:
+      - "The overview drew big windows full size, past their outline, with a second copy coming out of their workspace at the top; they now shrink to fit, in both the GNOME-style and niri-style overviews"
+    notes: |
+      With 0.3.0 or 0.4.0-alpha.1 and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Your settings carry over.
+
+      Not in this alpha yet: the task manager, disk imager, clocks and calculator.
+    contributors: [BlueBeard63]
+
+  - version: 0.4.0-alpha.1
+    date: 2026-11-16
+    title: Overview, gestures and activities (alpha)
+    summary: >-
+      A first look at 0.4: an overview of your windows (GNOME-style or niri-style), touchpad gestures that follow your fingers, a workspace strip in the bar, and activities. Expect rough edges. The four new apps come in later alphas. With Pre-releases on (Settings › Updates), it comes through Settings › Updates.
+    added:
+      - "The overview (SUPER+W, three fingers up, or a pinch in): the workspace's windows spread out live, with every workspace along the top. Click a window to go to it, drag one onto a workspace to move it there, or type to search windows, apps, files and settings"
+      - "A niri-style overview instead (Settings › Windows › Overview): the workspaces zoomed out side by side, live. Scroll, use the arrow keys or swipe to move along them"
+      - "SUPER on its own can open the overview instead of the launcher (Settings › Windows › Overview › Open with SUPER)"
+      - "Touchpad gestures: three fingers left or right switch workspace following your fingers, up opens the overview and down closes it. Any gesture can run any shortcut, and three fingers can move a window instead (Settings › Mouse & touchpad › Gestures)"
+      - "Switching workspace slides the old one out and the new one in (Settings › Windows › Workspaces turns it off)"
+      - "A workspace strip in the bar (Settings › Top bar › Workspaces › Strip): each workspace with its apps' icons. Drag an icon onto another workspace to move that window there; with Workspace previews on, resting the pointer on a workspace shows it live"
+      - "Activities (Settings › Activities, off until you turn them on): separate sets of workspaces, dock pins, wallpaper and recent files. SUPER+SHIFT+A switches, and a window can be on one activity or on all of them"
+      - "A window menu when an app's title bar is right-clicked, or with ALT+SPACE: move the window to a workspace or an activity, or close it"
+      - "Window rules can open a window on another activity, or on every one"
+      - "Bound gestures show on the SUPER+K sheet, under the keyboard shortcuts"
+    changed:
+      - "Three-finger swipes and pinches now switch workspace and open the overview; two- and four-finger gestures still reach apps, and Settings › Mouse & touchpad › Gestures can give three fingers back to them"
+      - "ALT+SPACE opens the window menu instead of reaching the app (change it in Settings › Keyboard & shortcuts)"
+    notes: |
+      Everything new can be turned off, and most of it starts off: the overview has its own key (SUPER+W), activities and the workspace strip wait until you turn them on, and only three-finger gestures are taken. Your settings carry over.
+
+      With 0.3.0 and Pre-releases on (Settings › Updates), install it from Settings › Updates › Releases; otherwise install it with this release's `install.sh`. Moving to 0.4.0 when it's out is a normal update.
+
+      Not in this alpha yet: the task manager, disk imager, clocks and calculator.
+    contributors: [BlueBeard63]
+
   - version: 0.3.0
     date: 2026-11-15
     title: Layouts

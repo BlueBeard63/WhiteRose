@@ -14,6 +14,7 @@ Column {
     spacing: 16
 
     property var st: null
+    property bool copied: false
     readonly property var kept: Daemon.setting("memory.protected", [])
 
     function refresh() {
@@ -35,11 +36,20 @@ Column {
 
     PageHeader {
         title: "Memory"
-        subtitle: "When memory runs out, WhiteRose closes the app at fault instead of losing the whole session."
+        subtitle: "Routine memory and swap activity stays here. Automatically closing apps is optional and off by default."
     }
 
     // How it stands.
     Card {
+        SettingRow {
+            title: "Memory pop-ups"
+            subtitle: "Show at most one warning when memory pressure stays critical."
+            Choice {
+                value: Daemon.setting("memory.alerts", "critical")
+                options: [{ label: "Critical only", value: "critical" }, { label: "Off", value: "off" }]
+                onPicked: v => Daemon.set("memory.alerts", v)
+            }
+        }
         SettingRow {
             divider: false
             title: "In use"
@@ -60,17 +70,63 @@ Column {
         }
     }
 
+    TextEdit { id: diagnosticText; visible: false; textFormat: TextEdit.PlainText }
+    Timer { id: copiedTimer; interval: 1800; onTriggered: page.copied = false }
+    Card {
+        SettingRow {
+            divider: false
+            title: "Diagnostics"
+            subtitle: "Copy memory and swap measurements without app names or file paths."
+            Button {
+                text: page.copied ? "Copied" : "Copy memory diagnostics"
+                label: "Copy memory diagnostics"
+                enabled: page.st !== null
+                onClicked: {
+                    diagnosticText.text = Mem.diagnostics(page.st);
+                    diagnosticText.selectAll();
+                    diagnosticText.copy();
+                    diagnosticText.deselect();
+                    page.copied = true;
+                    copiedTimer.restart();
+                }
+            }
+        }
+    }
+
+    Card {
+        SettingRow {
+            title: "Automatic swap-pressure relief"
+            subtitle: "When active swapping causes stalls, try bounded disposable-cache reclaim where permitted. Never resets swap or closes apps just because swap is full."
+            Toggle {
+                checked: Daemon.setting("memory.swapRelief", true)
+                onToggled: on => Daemon.set("memory.swapRelief", on)
+            }
+        }
+        SettingRow {
+            divider: false
+            title: "Swap"
+            Accessible.role: Accessible.StaticText
+            Accessible.name: title
+            Accessible.description: subtitle
+            subtitle: !page.st ? "Checking…" : !(page.st.swap?.total > 0) ? "Not configured"
+                : (page.st.swap.used > 0 ? Mem.size(page.st.swap.used) : "0 MB") + " of " + Mem.size(page.st.swap.total)
+                    + (page.st.swap.stalling ? " · active swap pressure" : " · no active swap pressure")
+                    + (({ unavailable: " · cache reclaim unavailable", io_busy: " · disk busy; reclaim deferred",
+                         reclaiming: " · reclaiming disposable cache", attempted: " · cache reclaim attempted",
+                         disabled: " · relief disabled" })[page.st.swap_relief] || "")
+        }
+    }
     Card {
         SettingRow {
             divider: false
             title: "Close apps when memory runs out"
-            subtitle: "When everything stalls, the app using the most (or growing steadily) is closed, and you're told which. Apps you keep running are never closed."
+            subtitle: "Off by default. Allow WhiteRose to close an unprotected app during critical memory pressure. Unsaved work may be lost. The system can still run out of memory when this is off."
             Toggle {
                 id: autoToggle
-                checked: Daemon.setting("memory.autoClose", true)
+                checked: Daemon.setting("memory.autoClose", false)
                 onToggled: on => {
                     Daemon.set("memory.autoClose", on);
-                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", true));
+                    autoToggle.checked = Qt.binding(() => Daemon.setting("memory.autoClose", false));
                 }
             }
         }
@@ -94,9 +150,9 @@ Column {
                 title: page.nameOf(modelData.id)
                 subtitle: Mem.size(modelData.bytes)
                     + (modelData.growing ? " · growing steadily" : "")
-                    + (modelData.suspect ? " · first to close" : "")
+                    + (modelData.suspect && Daemon.setting("memory.autoClose", false) ? " · eligible for automatic closure" : "")
                     + (modelData.kept === "terminal" ? " · your terminal, always kept" : "")
-                subtitleColor: modelData.suspect ? Theme.rose : Theme.muted
+                subtitleColor: modelData.suspect && Daemon.setting("memory.autoClose", false) ? Theme.rose : Theme.muted
                 Toggle {
                     label: "Keep " + appRow.title + " running"
                     checked: appRow.modelData.kept !== ""

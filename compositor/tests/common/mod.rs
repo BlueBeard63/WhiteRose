@@ -66,7 +66,11 @@ impl Headless {
         runtime_dir();
         let mut event_loop = EventLoop::try_new().unwrap();
         let display: Display<WhiteRose> = Display::new().unwrap();
-        let mut state = WhiteRose::new(&mut event_loop, display, Bindings::defaults("true"));
+        // Window-management feature tests configure their shortcuts explicitly.
+        // This is also the frozen snapshot used to preserve upgraded profiles.
+        let keys = serde_json::from_str(include_str!("../../../daemon/internal/store/legacy-shortcuts.json")).unwrap();
+        let mut state = WhiteRose::new(&mut event_loop, display, Bindings::build("true", &keys, &[]).0);
+        state.keyboard.overrides = keys;
         // Each test compositor gets its own, empty clipboard history folder.
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -157,10 +161,27 @@ pub struct App {
     pub toplevel_configured: bool,
     /// Every xdg_toplevel configure: (width, height, states).
     pub toplevel_configures: Vec<(i32, i32, Vec<u32>)>,
+    /// How many times the compositor asked a toplevel to close.
+    pub toplevel_closes: usize,
+    /// The serial of the pointer's last enter (for set_cursor).
+    pub pointer_enter: Option<u32>,
+    /// How many frame callbacks (wl_surface.frame) were done.
+    pub frames_done: usize,
     /// wlr foreign-toplevel handles and what the compositor told us about each.
     pub handles: Vec<(ZwlrForeignToplevelHandleV1, HandleInfo)>,
     /// hyprland toplevel-export frame events, e.g. "buffer 400x300 stride 1600", "buffer_done", "failed".
     pub export_events: Vec<String>,
+    /// Clipboard integration tests inspect the actual offer and bytes.
+    pub clipboard_offer: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+    pub clipboard_mimes: Vec<String>,
+    /// Keyboard integration tests inspect client-side key/modifier state.
+    pub keyboard_keys: Vec<(u32, bool)>,
+    pub keyboard_mods: Vec<u32>,
+    pub keyboard_enter_keys: Vec<u32>,
+    pub preferred_scales: Vec<u32>,
+    /// Actual pointer-gesture events received by the test client.
+    pub pinch_events: Vec<wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::Event>,
+    pub swipe_events: Vec<wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::Event>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -236,6 +257,36 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for App {
 
 delegate_noop!(App: ignore hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1);
 delegate_noop!(App: ignore wayland_client::protocol::wl_seat::WlSeat);
+
+impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wayland_client::protocol::wl_pointer::WlPointer,
+        event: wayland_client::protocol::wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_pointer::Event::Enter { serial, .. } = event {
+            app.pointer_enter = Some(serial);
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wayland_client::protocol::wl_callback::WlCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+            app.frames_done += 1;
+        }
+    }
+}
 delegate_noop!(App: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
 delegate_noop!(App: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);
 
@@ -293,6 +344,8 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
         if let xdg_toplevel::Event::Configure { width, height, states } = event {
             let states = states.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c)).collect();
             app.toplevel_configures.push((width, height, states));
+        } else if let xdg_toplevel::Event::Close = event {
+            app.toplevel_closes += 1;
         }
     }
 }
@@ -355,6 +408,7 @@ pub struct Client {
     pub layer_shell: ZwlrLayerShellV1,
     pub xdg: xdg_wm_base::XdgWmBase,
     pub shm: wl_shm::WlShm,
+    pub seat: wayland_client::protocol::wl_seat::WlSeat,
 }
 
 impl Client {
@@ -366,6 +420,7 @@ impl Client {
             layer_shell: globals.bind(&qh, 1..=4, ()).expect("zwlr_layer_shell_v1"),
             xdg: globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base"),
             shm: globals.bind(&qh, 1..=1, ()).expect("wl_shm"),
+            seat: globals.bind(&qh, 1..=7, ()).expect("wl_seat"),
             queue,
             app: App::default(),
         }

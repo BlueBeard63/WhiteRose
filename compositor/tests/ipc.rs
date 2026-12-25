@@ -53,6 +53,37 @@ impl Shell {
 }
 
 #[test]
+fn an_open_overview_publishes_style_changes_without_another_frame() {
+    runtime_dir();
+    let mut event_loop: EventLoop<'static, WhiteRose> = EventLoop::try_new().unwrap();
+    let display: Display<WhiteRose> = Display::new().unwrap();
+    let mut state = WhiteRose::new(&mut event_loop, display, Bindings::defaults("true"));
+    let path = state.ipc.as_ref().unwrap().path.clone();
+    let mut shell = Shell::connect(&path);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.ipc.as_ref().unwrap().client_count() == 0 {
+        assert!(Instant::now() < deadline, "shell did not connect");
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state).unwrap();
+    }
+    // Drain the initial snapshot, ending with activities.
+    while shell.recv()["event"] != "activities" {}
+    state.open_overview();
+    let opened = shell.recv();
+    assert_eq!(opened["event"], "overview");
+    assert_eq!(opened["overview"]["style"], "gnome");
+    state.overview.open.jump(1.0);
+
+    // No redraw/dispatch between the setting and its event: a settled nested
+    // output cannot be relied on to produce another frame by itself.
+    for style in ["niri", "gnome"] {
+        state.overview_setting("overview.style", &serde_json::json!(style));
+        let changed = shell.recv();
+        assert_eq!(changed["event"], "overview");
+        assert_eq!(changed["overview"]["style"], style);
+    }
+}
+
+#[test]
 fn shell_ipc_round_trip() {
     runtime_dir();
     let mut event_loop: EventLoop<'static, WhiteRose> = EventLoop::try_new().unwrap();
@@ -77,11 +108,9 @@ fn shell_ipc_round_trip() {
         let windows = shell.recv();
         assert_eq!(windows, serde_json::json!({"event": "windows", "windows": []}));
         let island = shell.recv();
-        assert_eq!(
-            island,
-            serde_json::json!({"event": "island", "covered": [], "fullscreen": []}),
-            "nothing under the island"
-        );
+        assert_eq!(island["event"], "island");
+        assert_eq!(island["covered"], serde_json::json!([]), "nothing under the island");
+        assert_eq!(island["fullscreen"], serde_json::json!([]));
         let outputs = shell.recv();
         assert_eq!(outputs["event"], "outputs", "the Displays page learns the outputs");
         let lock = shell.recv();
@@ -89,8 +118,11 @@ fn shell_ipc_round_trip() {
         let shortcuts = shell.recv();
         assert_eq!(shortcuts["event"], "shortcuts", "Keyboard & shortcuts learns the shortcuts");
         let close = shortcuts["shortcuts"].as_array().unwrap().iter().find(|s| s["id"] == "close-window").unwrap();
-        assert_eq!(close["keys"], serde_json::json!(["SUPER+Q"]));
+        assert_eq!(close["keys"], serde_json::json!([]), "a fresh profile leaves closing windows unassigned");
         assert_eq!(shell.recv()["event"], "keyboard", "and the keyboard layouts");
+        assert_eq!(shell.recv()["event"], "activities", "and the activities");
+        shell.send(r#"{"cmd":"frame_stats"}"#);
+        assert_eq!(shell.recv(), serde_json::json!({"event":"frame_stats","enabled":false,"outputs":[]}));
 
         // 2. Garbage is ignored and the connection survives; duplicates aren't re-sent.
         shell.send("this is not json");
@@ -136,6 +168,41 @@ fn shell_ipc_round_trip() {
         }
     }
     assert_eq!(state.ipc.as_ref().unwrap().client_count(), 0);
+}
+
+#[test]
+fn frame_statistics_are_read_only_and_replied_to_one_client_only() {
+    runtime_dir();
+    let mut event_loop: EventLoop<'static, WhiteRose> = EventLoop::try_new().unwrap();
+    let display: Display<WhiteRose> = Display::new().unwrap();
+    let mut state = WhiteRose::new(&mut event_loop, display, Bindings::defaults("true"));
+    state.frame_stats_requests = Some(Default::default());
+    state.frame_stats_read = Some(Box::new(|| {
+        vec![whiterose_wm::frame_stats::Frames::new(Duration::from_secs(1)).snapshot("DP-1", Duration::from_secs(2))]
+    }));
+    let path = state.ipc.as_ref().unwrap().path.clone();
+    let mut requester = Shell::connect(&path);
+    let mut other = Shell::connect(&path);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while state.ipc.as_ref().unwrap().client_count() != 2 {
+        assert!(Instant::now() < deadline);
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state).unwrap();
+    }
+    for shell in [&mut requester, &mut other] {
+        while shell.recv()["event"] != "activities" {}
+    }
+    state.frame_stats_requests.as_ref().unwrap().take();
+    requester.send(r#"{"cmd":"frame_stats"}"#);
+    event_loop.dispatch(Some(Duration::from_millis(20)), &mut state).unwrap();
+    let reply = requester.recv();
+    assert_eq!(reply["event"], "frame_stats");
+    assert_eq!(reply["enabled"], true);
+    assert_eq!(reply["outputs"][0]["output"], "DP-1");
+    assert_eq!(reply["outputs"][0]["presented"], 0);
+    assert_eq!(state.frame_stats_requests.as_ref().unwrap().take(), None, "reading must not schedule a redraw");
+    other.reader.get_ref().set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let mut line = String::new();
+    assert!(other.reader.read_line(&mut line).is_err(), "diagnostics must not broadcast");
 }
 
 #[test]
@@ -200,6 +267,7 @@ fn screenshot_without_a_renderer_reports_failure_to_the_shell() {
         shell.recv(); // lock snapshot
         shell.recv(); // shortcuts snapshot
         shell.recv(); // keyboard snapshot
+        shell.recv(); // activities snapshot
         shell.send(r#"{"cmd":"screenshot"}"#);
         shell.recv()
     });

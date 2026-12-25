@@ -89,6 +89,15 @@ func (n Node) String() string {
 	return s
 }
 
+// Use one frame's origin for its whole tree, including popup descendants.
+func (n Node) inWindow(frame Node) Node {
+	n.X -= frame.X
+	n.Y -= frame.Y
+	return n
+}
+
+// Raw extents use AT-SPI's screen coordinate space. all converts them to the
+// containing frame's coordinates before returning nodes to the pointer helpers.
 func (a *a11y) node(r ref) Node {
 	o := a.conn.Object(r.Bus, r.Path)
 	n := Node{ref: r}
@@ -101,8 +110,11 @@ func (a *a11y) node(r ref) Node {
 	o.Call("org.a11y.atspi.Accessible.GetRoleName", 0).Store(&n.Role)
 	o.Call("org.a11y.atspi.Accessible.GetState", 0).Store(&n.states)
 	var e struct{ X, Y, W, H int32 }
-	// Coordinates relative to its window (1): Wayland has no global ones.
-	if o.Call("org.a11y.atspi.Component.GetExtents", 0, uint32(1)).Store(&e) == nil {
+	// WINDOW (1) is relative to the nearest popup in Qt, not necessarily
+	// the application's toplevel. SCREEN (0) puts the popup and frame in
+	// one coordinate space. We only use their difference: Wayland clients
+	// need not know their actual compositor-global position.
+	if o.Call("org.a11y.atspi.Component.GetExtents", 0, uint32(0)).Store(&e) == nil {
 		n.X, n.Y, n.W, n.H = int(e.X), int(e.Y), int(e.W), int(e.H)
 	}
 	return n
@@ -142,6 +154,7 @@ func (a *a11y) apps() string {
 // all the nodes under r that are on screen (or every one, scrolled out of
 // sight too, with offscreen), in tree order.
 func (a *a11y) all(r ref, offscreen bool) []Node {
+	frame := a.node(r)
 	var out []Node
 	var walk func(ref, int)
 	walk = func(r ref, depth int) {
@@ -149,7 +162,7 @@ func (a *a11y) all(r ref, offscreen bool) []Node {
 			return
 		}
 		for _, k := range a.children(r) {
-			n := a.node(k)
+			n := a.node(k).inWindow(frame)
 			if !offscreen && len(n.states) > 0 && !n.Showing() {
 				continue
 			}

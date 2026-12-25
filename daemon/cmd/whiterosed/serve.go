@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -20,7 +21,9 @@ import (
 	"syscall"
 	"time"
 	"whiterose/daemon/internal/accounts"
+	"whiterose/daemon/internal/activityfiles"
 	"whiterose/daemon/internal/audio"
+	"whiterose/daemon/internal/automount"
 
 	"github.com/godbus/dbus/v5"
 
@@ -30,6 +33,7 @@ import (
 	"whiterose/daemon/internal/migrate"
 	"whiterose/daemon/internal/netconf"
 	"whiterose/daemon/internal/power"
+	"whiterose/daemon/internal/profiling"
 	"whiterose/daemon/internal/rfkill"
 	"whiterose/daemon/internal/server"
 	"whiterose/daemon/internal/session"
@@ -92,12 +96,59 @@ func localSources(st *store.Store, d calendar.Dirs) []calendar.Source {
 // cmdServe runs the daemon: the settings database and its socket, the
 // system state (brightness, radios), calendar and weather refreshes, and
 // logind's lock requests. One per session.
-func cmdServe(_ []string, stdout, stderr io.Writer) int {
+func cmdServe(args []string, stdout, stderr io.Writer) int {
+	config, err := parseServeConfig(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(stderr, "whiterosed:", err)
+		return 2
+	}
 	sock := daemonSocket()
 	if c, err := net.Dial("unix", sock); err == nil {
 		c.Close()
 		fmt.Fprintln(stderr, "whiterosed: already running at", sock)
+		if config.Profile.Kind != "" || config.IPCStatsOutput != "" {
+			fmt.Fprintln(stderr, "whiterosed: no capture started; diagnostics require a separate test daemon")
+			return 1
+		}
 		return 0
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stopSignals()
+	capture, err := profiling.Start(ctx, config.Profile)
+	if err != nil {
+		fmt.Fprintln(stderr, "whiterosed: profiling:", err)
+		return 1
+	}
+	if capture != nil {
+		reported := make(chan struct{})
+		defer func() {
+			capture.Stop()
+			<-reported
+		}()
+		fmt.Fprintln(stderr, "whiterosed: private diagnostic capture enabled; not a normal performance baseline")
+		go func() {
+			defer close(reported)
+			result := capture.Wait()
+			fmt.Fprintf(stderr, "whiterosed: %s capture %s (%s)\n", result.Kind, result.State, result.Reason)
+		}()
+	}
+	var ipcStats *server.Stats
+	if config.IPCStatsOutput != "" {
+		ipcStats = server.NewStats()
+		output, err := server.ListenStats(config.IPCStatsOutput, ipcStats)
+		if err != nil {
+			fmt.Fprintln(stderr, "whiterosed: IPC diagnostics:", err)
+			return 1
+		}
+		defer func() {
+			if err := output.Close(); err != nil {
+				fmt.Fprintln(stderr, "whiterosed: IPC diagnostics:", err)
+			}
+		}()
+		fmt.Fprintln(stderr, "whiterosed: private IPC counters enabled; not a normal performance baseline")
 	}
 	_ = os.Remove(sock) // a stale socket from a crash
 
@@ -143,7 +194,7 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 	}
 
 	dirs := calendar.DefaultDirs()
-	srv := &server.Server{Store: st, Secrets: secrets, Dirs: dirs}
+	srv := &server.Server{Store: st, Secrets: secrets, Dirs: dirs, Stats: ipcStats}
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		fmt.Fprintln(stderr, "whiterosed:", err)
@@ -237,6 +288,7 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 	}
 	prints := &fingerprints{broadcast: srv.Broadcast}
 	srv.Ops = map[string]func(server.Request) (any, error){
+		"security_keys": securityKeyStatus,
 		"battery": func(server.Request) (any, error) {
 			conn, err := dbus.ConnectSystemBus()
 			if err != nil {
@@ -461,6 +513,43 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 		srv.Ops[name] = op
 	}
 	go mem.run()
+	for name, op := range taskOps(mem) {
+		srv.Ops[name] = op
+	}
+	// Disk imager: write images to removable drives and manage Ventoy sticks.
+	imgJob := &imageJob{broadcast: srv.Broadcast}
+	defer imgJob.stop()
+	for name, op := range imgJob.ops() {
+		srv.Ops[name] = op
+	}
+	// Only the real desktop owns removable media. Nested/headless sessions
+	// must not mount drives belonging to the host desktop or UI test runner.
+	if os.Getenv("WHITEROSE_BACKEND") == "drm" {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel() // closing the daemon never unmounts existing volumes
+		go func() {
+			acquire := func() (func(), bool) {
+				if !imgJob.gate.TryLock() {
+					return nil, false
+				}
+				return imgJob.gate.Unlock, true
+			}
+			err := automount.Run(ctx, acquire, func(device dbus.ObjectPath, path string, err error) {
+				event := map[string]any{"event": "drives", "device": device, "path": path}
+				if err != nil {
+					event["error"] = err.Error()
+					fmt.Fprintf(stderr, "whiterosed: auto-mount %s: %v\n", device, err)
+				}
+				srv.Broadcast(event)
+			})
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintln(stderr, "whiterosed: not auto-mounting drives:", err)
+			}
+		}()
+	}
+	clocksDone := make(chan struct{})
+	defer close(clocksDone)
+	startClocks(srv, clocksDone, stderr)
 	every := func(d time.Duration, fn func()) {
 		for {
 			fn()
@@ -476,6 +565,9 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 	if index != nil {
 		go index.Keep(2*time.Minute, 10*time.Minute)
 	}
+	// Recent files per activity: which one was current when each was used.
+	go keepActivityFiles(st, stderr)
+
 	changes, stopChanges := st.Subscribe()
 	defer stopChanges()
 	go func() {
@@ -503,10 +595,8 @@ func cmdServe(_ []string, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
-		<-sigs
+		<-ctx.Done()
 		ln.Close()
 	}()
 	fmt.Fprintln(stdout, "whiterosed: serving", sock)
@@ -723,5 +813,49 @@ func keyringUnlock(secrets *store.Resolver, unlock func(password string) error, 
 		}
 		secrets.Retry()
 		return nil, nil
+	}
+}
+
+// keepActivityFiles tags each recently used file with the activity
+// current when it was used ("activities.recentFiles"), whenever
+// recently-used.xbel changes (internal/activityfiles).
+func keepActivityFiles(st *store.Store, stderr io.Writer) {
+	file := activityfiles.File()
+	var mu sync.Mutex
+	var tagger activityfiles.Tagger
+	tag := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		// (None yet: nothing used so far, and the first one written is new.)
+		var books []activityfiles.Bookmark
+		data, err := os.ReadFile(file)
+		if err == nil {
+			if books, err = activityfiles.Parse(data); err != nil {
+				return
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		var on bool
+		current := ""
+		if st.GetInto("activities.enabled", &on) == nil && on {
+			_ = st.GetInto("activities.current", &current)
+		}
+		var tags map[string]string
+		_ = st.GetInto("activities.recentFiles", &tags)
+		out, changed := tagger.Update(books, current, tags)
+		if !changed {
+			return
+		}
+		if raw, err := json.Marshal(out); err == nil {
+			if err := st.Set("activities.recentFiles", raw); err != nil {
+				fmt.Fprintln(stderr, "whiterosed: recent files per activity:", err)
+			}
+		}
+	}
+	tag()
+	_ = os.MkdirAll(filepath.Dir(file), 0o700)
+	if err := activityfiles.Watch(file, tag, make(chan struct{})); err != nil {
+		fmt.Fprintln(stderr, "whiterosed: not watching recent files:", err)
 	}
 }

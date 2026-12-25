@@ -23,18 +23,28 @@ function closedText(w, name) {
         : a.reason === "half" ? ", more than half of all memory"
         : ", the most of any app";
     return ["Closed " + name + " to free memory",
-        "Memory had run out and everything was stalling. " + name + " was using " + size(a.bytes ?? 0) + why + ". Anything unsaved in it is lost."];
+        "Memory remained critically low. " + name + " was using " + size(a.bytes ?? 0) + why + ". Anything unsaved in it may be lost."];
 }
 
-// [title, text] for a memory_warning ({ level, app: { id, bytes, growing,
-// reason }, available, total }); `name` is the app's name.
-function warningText(w, name) {
-    const a = w?.app ?? {};
-    const used = size(a.bytes ?? 0);
-    const close = "Closing it frees the memory. Anything unsaved in it is lost.";
-    if (a.reason === "growing" || a.growing)
-        return [name + " is using " + used + " and still growing", "It has grown steadily for 10 minutes, which looks like a memory leak. " + close];
-    if (a.reason === "half")
-        return [name + " is using " + used + ", more than half of memory", close];
-    return ["Memory is nearly full", name + " is using the most (" + used + "). " + close];
+function warningText() {
+    return ["Memory pressure is critical",
+        "Available memory has stayed critically low or the system is stalling while memory is low. Review running apps and background jobs in Task Manager."];
+}
+
+// Copy only system measurements, never app names, titles or file paths.
+function diagnostics(status) {
+    const swap = status.swap ?? {};
+    const mib = bytes => Math.round((bytes ?? 0) / (1 << 20)) + " MiB";
+    const reason = status.level === "critical"
+        ? (status.total > 0 && status.available / status.total < 0.03 ? "very little memory available" : "low memory with sustained stalls")
+        : status.level === "tight" ? (swap.stalling ? "active swapping with stalls" : "low memory or memory stalls")
+        : "no memory pressure detected";
+    return [
+        "WhiteRose memory diagnostics",
+        "Memory available: " + mib(status.available) + " of " + mib(status.total),
+        "Pressure: " + status.level + " (" + reason + ")",
+        "Swap used: " + mib(swap.used) + " of " + mib(swap.total),
+        "Swap rates: " + mib(swap.read_rate) + "/s in, " + mib(swap.write_rate) + "/s out",
+        "Cache reclaim: " + (status.swap_relief || "not attempted")
+    ].join("\n");
 }

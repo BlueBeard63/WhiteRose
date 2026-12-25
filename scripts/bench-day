@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Plan or run a conservative, local-only daily-use capacity benchmark."""
+from benchday.runner import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

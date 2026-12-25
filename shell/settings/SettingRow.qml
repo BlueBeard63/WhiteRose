@@ -12,7 +12,7 @@ Item {
     property bool divider: true
     property bool dimmed: false
     // Rose for a problem with what's typed in the row.
-    property color subtitleColor: Theme.muted
+    property color subtitleColor: Theme.secondaryText
     default property alias control: controls.data
     width: parent?.width ?? 0
     // Side by side needs room for the controls and a readable title.

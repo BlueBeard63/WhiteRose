@@ -36,7 +36,7 @@ Card {
 
     SettingRow {
         title: R.name(card.rule)
-        subtitle: R.summary(card.rule, card.index + 1, card.monitorName)
+        subtitle: R.summary(card.rule, card.index + 1, card.monitorName, Activities.nameOf)
         Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: order.implicitWidth + 4; height: 30; radius: 9
@@ -125,6 +125,22 @@ Card {
             value: card.rule.workspace ?? 0
             options: [{ label: "Where it opens", value: 0 }].concat([1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ label: "Workspace " + n, value: n })))
             onPicked: v => card.patched({ workspace: v || null })
+        }
+    }
+    SettingRow {
+        // (While activities are on, or once a rule has one.)
+        visible: card.open && (Activities.enabled || !!card.rule.activity)
+        title: "Activity"
+        subtitle: "Every activity: it shows on all of them"
+        Choice {
+            value: card.rule.activity ?? ""
+            options: {
+                const named = Activities.list.map(a => ({ label: a.name, value: a.id }));
+                const gone = card.rule.activity && card.rule.activity !== "every" && !named.some(a => a.value === card.rule.activity)
+                    ? [{ label: card.rule.activity, value: card.rule.activity, hint: "Deleted" }] : [];
+                return [{ label: "The current one", value: "" }, { label: "Every activity", value: "every" }].concat(named, gone);
+            }
+            onPicked: v => card.patched({ activity: v || null })
         }
     }
     SettingRow {
@@ -253,7 +269,7 @@ Card {
             value: card.rule.zone ?? 0
             options: {
                 const grids = JSON.parse(JSON.stringify(Daemon.setting("windows.snap.zones", ({})) ?? {}));
-                const own = JSON.parse(JSON.stringify(Daemon.setting("windows.snap.zones.workspaces", ({})) ?? {}));
+                const own = JSON.parse(JSON.stringify(Activities.setting("windows.snap.zones.workspaces", ({})) ?? {}));
                 const n = R.zoneCount(grids, own, card.rule.zone);
                 const zones = [];
                 for (let i = 1; i <= n; i++) zones.push({ label: "Zone " + i, value: i });
@@ -265,10 +281,14 @@ Card {
     SettingRow {
         visible: card.open
         title: "Opens"
-        Segmented {
+        subtitle: "Applies at launch; fullscreen can still be toggled afterwards"
+        Choice {
             value: R.opens(card.rule)
-            options: [{ label: "As it asks", value: "" }, { label: "Maximised", value: "maximized" }, { label: "Full screen", value: "fullscreen" }]
-            onPicked: v => card.patched({ maximized: v === "maximized" || null, fullscreen: v === "fullscreen" || null })
+            options: [{ label: "Follow layout", value: "" }, { label: "Open normally", value: "normal" },
+                { label: "As it asks", value: "app" }, { label: "Maximised", value: "maximized" },
+                { label: "Full screen", value: "fullscreen" }]
+            onPicked: v => card.patched({ startup: v === "normal" || v === "app" ? v : null,
+                maximized: v === "maximized" || null, fullscreen: v === "fullscreen" || null })
         }
     }
 
@@ -332,6 +352,20 @@ Card {
         Toggle {
             checked: card.rule.onTop === true
             onToggled: on => card.patched({ onTop: on || null })
+        }
+    }
+    SettingRow {
+        visible: card.open
+        title: "Touchpad gestures"
+        subtitle: "Applies to open windows too. Passing gestures needs app support"
+        Choice {
+            value: card.rule.gesturesToApp === true ? "app" : card.rule.gesturesToApp === false ? "desktop" : ""
+            options: [
+                { label: "No override", value: "" },
+                { label: "Pass to app", value: "app" },
+                { label: "Use desktop bindings", value: "desktop" }
+            ]
+            onPicked: v => card.patched({ gesturesToApp: v === "" ? null : v === "app" })
         }
     }
 }

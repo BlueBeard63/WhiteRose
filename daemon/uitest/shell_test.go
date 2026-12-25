@@ -50,16 +50,18 @@ func TestQuickSettingsOpensSettings(t *testing.T) {
 func TestLauncherCalculates(t *testing.T) {
 	s := uitest.Start(t, uitest.Options{Shell: true})
 	bar := s.Bar()
-	bar.Press("super")
 	search := uitest.Named("Search").Role("text")
-	bar.WaitFor(search)
-	bar.Type("12*7")
-	bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
-	if got := bar.Text(search); got != "12*7" {
-		t.Errorf("the search box holds %q", got)
+	for range 3 {
+		bar.Press("super")
+		bar.WaitFor(search)
+		bar.Type("12*7")
+		bar.WaitFor(uitest.Named("= 84").Role("list item").Described("12*7"))
+		if got := bar.Text(search); got != "12*7" {
+			t.Errorf("the search box holds %q", got)
+		}
+		bar.Press("Escape")
+		bar.Gone(search)
 	}
-	bar.Press("Escape")
-	bar.Gone(search)
 }
 
 // The bar's layout button shows this workspace's window layout; clicking
@@ -84,7 +86,7 @@ func TestBarLayoutButtonCyclesTheLayout(t *testing.T) {
 // SUPER+Z opens the snap layouts for the focused window (the left half
 // chosen to start with); clicking the first third puts the window there.
 func TestSnapPickerPutsTheWindowInACell(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	dir := filepath.Join(s.Home, "snap")
 	os.MkdirAll(dir, 0o755)
 	files := s.Open(filesBinary(s)+" "+dir, "snap - Files")
@@ -158,7 +160,7 @@ func TestScreenshotToastDeletes(t *testing.T) {
 
 // SUPER+V shows the clipboard history in the island; again, it goes.
 func TestSuperVShowsTheClipboard(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	tab := uitest.Named("Clipboard").Role("page tab")
 	bar.Press("super+v")
@@ -173,7 +175,7 @@ func TestSuperVShowsTheClipboard(t *testing.T) {
 // tasks (written "[]" or "- [ ]" too), Tab shows the checklist, clicking one
 // ticks it, and Tab writes again.
 func TestNoteWritesAndTicksTasks(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.Press("super+shift+n")
 	field := uitest.Named("Note").Role("text")
@@ -193,7 +195,7 @@ func TestNoteWritesAndTicksTasks(t *testing.T) {
 
 // The Note module turned off (Settings › Modules): its key opens nothing.
 func TestNoteModuleOff(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"settings.modules.disabled": []string{"note"}}})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{"settings.modules.disabled": []string{"note"}}})
 	bar := s.Bar()
 	bar.Press("super+shift+n")
 	time.Sleep(time.Second)
@@ -221,7 +223,7 @@ func agenda(t *testing.T, more map[string]any) (*uitest.Session, string) {
 	for k, v := range more {
 		settings[k] = v
 	}
-	return uitest.Start(t, uitest.Options{Shell: true, Settings: settings}), "now · until " + end.Format("15:04") + " · Work"
+	return uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: settings}), "now · until " + end.Format("15:04") + " · Work"
 }
 
 // The clock opens today's agenda (the event on now, until when);
@@ -317,22 +319,23 @@ func TestSuperLLocksWithTheLockScreen(t *testing.T) {
 	time.Sleep(time.Second)
 	for _, line := range strings.Split(s.Log(), "\n") {
 		// (Any warning: a missing picture used to be one, every lock.)
-		if strings.Contains(line, "Auth.qml") || strings.Contains(line, "LockView.qml") || strings.Contains(line, "LockScreen.qml") || strings.Contains(line, "Avatar.qml") {
+		if strings.Contains(line, "Auth.qml") || strings.Contains(line, "LockView.qml") || strings.Contains(line, "LockScreen.qml") || strings.Contains(line, "LockBackdrop.qml") || strings.Contains(line, "Avatar.qml") {
 			t.Error(line)
 		}
 	}
 }
 
 // SUPER+K shows the shortcut sheet in the island, each shortcut on the
-// keys it's on now; Esc closes it.
+// keys it's on now and the bound touchpad gestures; Esc closes it.
 func TestSuperKShowsTheShortcutSheet(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.Press("super+k")
 	bar.WaitFor(uitest.Named("Keyboard shortcuts"))
 	bar.WaitFor(uitest.Named("Close").Described("SUPER + Q"))
 	bar.WaitFor(uitest.Named("Go to workspace").Described("SUPER + 1–9"))
 	bar.WaitFor(uitest.Named("Move").Described("SUPER + DRAG"))
+	bar.WaitFor(uitest.Named("Switch workspace").Described("3 FINGERS + SWIPE ←→"))
 	bar.Press("Escape")
 	bar.Gone(uitest.Named("Keyboard shortcuts"))
 }
@@ -369,7 +372,7 @@ func TestKeyringPromptOpensTheKeyring(t *testing.T) {
 
 // Not now closes the prompt, and it isn't asked again this login.
 func TestKeyringPromptNotNowAsksNoMore(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	s.LockedKeyring("right horse")
 	bar := s.Bar()
 	title := uitest.Named("Your keyring is locked")
@@ -426,7 +429,7 @@ func TestProfilePictureShowsTheFace(t *testing.T) {
 // the workspace; cycling back to the default drops the workspace's own
 // layout, so it follows Settings again.
 func TestSuperTSaysTheLayoutAndBackToDefaultForgetsIt(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{Shell: true})
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
 	bar := s.Bar()
 	bar.WaitFor(uitest.Named("Layout").Role("push button").Described("Floating"))
 	bar.Press("super+t")
@@ -450,5 +453,232 @@ func TestSuperTSaysTheLayoutAndBackToDefaultForgetsIt(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	if _, shown := bar.Lookup(uitest.Named("Workspace 2: Floating")); shown {
 		t.Error("switching workspaces showed the layout note")
+	}
+}
+
+// SUPER+W opens the overview: each window's title under it, and the
+// search. Typing a window's name lists it under Windows; Enter goes to
+// it and closes the overview.
+func TestOverviewSearchGoesToAWindow(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true})
+	for _, d := range []string{"alpha", "beta"} {
+		os.MkdirAll(filepath.Join(s.Home, d), 0o755)
+	}
+	s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
+	beta := s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "beta"), "beta - Files")
+	beta.Press("super+w")
+	ov := s.Layer("whiterose-overview")
+	ov.WaitFor(uitest.Named("Search").Role("text"))
+	ov.WaitFor(uitest.Named("alpha - Files"))
+	ov.Type("alpha")
+	ov.WaitFor(uitest.Named("alpha - Files").Role("list item"))
+	ov.Press("Return")
+	if !uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") }) {
+		t.Fatal("the overview stayed open")
+	}
+	if !uitest.WaitUntil(func() bool { _, focused, _ := s.Toplevel("alpha - Files"); return focused }) {
+		t.Fatal("alpha - Files isn't focused")
+	}
+	// Esc closes it too.
+	s.Press("super+w")
+	s.Layer("whiterose-overview")
+	s.Press("Escape")
+	if !uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") }) {
+		t.Fatal("Esc didn't close it")
+	}
+}
+
+// The niri-style overview has no search: Enter goes back to the
+// workspace in the middle (the compositor's, as are the arrows).
+func TestNiriOverviewEnterGoesBack(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{"overview.style": "niri"}})
+	os.MkdirAll(filepath.Join(s.Home, "alpha"), 0o755)
+	s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
+	s.Press("super+w")
+	ov := s.Layer("whiterose-overview")
+	// Until the setting reaches the compositor, GNOME's search takes Enter.
+	// Wait for niri's workspace-only view instead of retrying open/close.
+	ov.Gone(uitest.Named("Search").Role("text"))
+	s.Press("Return")
+	if !uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-overview") }) {
+		t.Fatal("Enter didn't close the niri-style overview")
+	}
+	if !uitest.WaitUntil(func() bool { _, focused, _ := s.Toplevel("alpha - Files"); return focused }) {
+		t.Fatal("alpha - Files isn't focused")
+	}
+}
+
+// With "Open with SUPER" on, SUPER on its own opens the overview instead
+// of the launcher.
+func TestSuperOnItsOwnCanOpenTheOverview(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{"overview.superTap": true}})
+	bar := s.Bar()
+	// The setting reaches the compositor a moment after the session
+	// starts: until then SUPER opens the launcher (closed again with Esc).
+	opened := false
+	for i := 0; i < 10 && !opened; i++ {
+		bar.Press("super")
+		opened = uitest.WaitUntil(func() bool { return s.HasLayer("whiterose-overview") })
+		if !opened {
+			bar.Press("Escape")
+		}
+	}
+	if !opened {
+		t.Fatal("SUPER on its own didn't open the overview")
+	}
+	s.Layer("whiterose-overview").WaitFor(uitest.Named("Search").Role("text"))
+}
+
+// The bar's workspace strip: an app's icon dragged onto another
+// workspace's cell moves that window there (nothing switches), and back;
+// with previews on, the pointer on a cell shows that workspace.
+func TestWorkspaceStripMovesAWindow(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+		"bar.workspaceStyle": "strip", "bar.workspacePreviews": true,
+	}})
+	os.MkdirAll(filepath.Join(s.Home, "alpha"), 0o755)
+	s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
+	bar := s.Bar()
+	at := func(q uitest.Query) (float64, float64) {
+		n := bar.WaitFor(q)
+		g := bar.Geometry()
+		return float64(g[0] + n.X + n.W/2), float64(g[1] + n.Y + n.H/2)
+	}
+	icon := uitest.Named("alpha - Files").Role("push button")
+
+	bar.Hover(uitest.Named("Workspace 3").Role("push button"))
+	bar.WaitFor(uitest.Named("Preview of workspace 3"))
+
+	x1, y1 := at(icon)
+	x2, y2 := at(uitest.Named("Workspace 3").Role("push button"))
+	s.Drag(x1, y1, x2, y2)
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace("alpha - Files") == 3 }) {
+		t.Fatalf("the window is on workspace %d, not 3", s.WindowWorkspace("alpha - Files"))
+	}
+	if s.HasWindow("alpha - Files") {
+		t.Fatal("the window is still on screen: workspace 1 is still the one shown")
+	}
+
+	// Its icon is in workspace 3's cell now: back to 1, and on screen.
+	x1, y1 = at(icon)
+	x2, y2 = at(uitest.Named("Workspace 1").Role("push button"))
+	s.Drag(x1, y1, x2, y2)
+	if !uitest.WaitUntil(func() bool { return s.HasWindow("alpha - Files") }) {
+		t.Fatal("the window didn't come back")
+	}
+}
+
+// Activities: the bar shows the current one's name, and SUPER+SHIFT+A
+// (let go at once: the next one chosen) switches to the next.
+func TestActivitiesSwitchWithTheKey(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
+		"activities.enabled": true,
+		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
+	}})
+	bar := s.Bar()
+	bar.WaitFor(uitest.Named("Activity: Main"))
+	// The settings reach the compositor a moment after the session
+	// starts: until then the key does nothing.
+	switched := false
+	for i := 0; i < 10 && !switched; i++ {
+		bar.Press("super+shift+a")
+		switched = uitest.WaitUntil(func() bool { _, ok := bar.Find(uitest.Named("Activity: Home")); return ok })
+	}
+	if !switched {
+		t.Fatal("SUPER+SHIFT+A didn't switch to Home")
+	}
+	s.WaitSetting("activities.current", "home")
+	bar.Press("super+shift+a")
+	bar.WaitFor(uitest.Named("Activity: Main"))
+}
+
+// The window menu (ALT+SPACE here; an app's title bar right-clicked
+// asks for the same): move the window to a workspace, put it on every
+// activity, close it.
+func TestWindowMenu(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
+		"activities.enabled": true,
+		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
+	}})
+	os.MkdirAll(filepath.Join(s.Home, "alpha"), 0o755)
+	alpha := s.Open(filesBinary(s)+" "+filepath.Join(s.Home, "alpha"), "alpha - Files")
+
+	alpha.Press("alt+space")
+	menu := s.Layer("whiterose-window-menu")
+	menu.Click(uitest.Named("Workspace 3").Role("push button"))
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace("alpha - Files") == 3 }) {
+		t.Fatalf("the window is on workspace %d, not 3", s.WindowWorkspace("alpha - Files"))
+	}
+	if !uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-window-menu") }) {
+		t.Fatal("the menu stayed open")
+	}
+
+	// Back here, then on every activity: it comes along when the activity
+	// changes (to the same workspace there).
+	s.Bar().Press("super+3")
+	if !uitest.WaitUntil(func() bool { return s.HasWindow("alpha - Files") }) {
+		t.Fatal("the window isn't on workspace 3")
+	}
+	s.Press("alt+space")
+	menu = s.Layer("whiterose-window-menu")
+	menu.Click(uitest.Named("Every activity").Role("menu item"))
+	uitest.WaitUntil(func() bool { return !s.HasLayer("whiterose-window-menu") })
+	s.Bar().Press("super+shift+a")
+	s.WaitSetting("activities.current", "home")
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace("alpha - Files") == 3 }) {
+		t.Fatal("a window on every activity didn't come along to Home's workspace 3")
+	}
+	s.Bar().Press("super+3")
+	if !uitest.WaitUntil(func() bool { return s.HasWindow("alpha - Files") }) {
+		t.Fatal("it isn't on Home's workspace 3")
+	}
+
+	// Close.
+	s.Press("alt+space")
+	s.Layer("whiterose-window-menu").Click(uitest.Named("Close").Role("menu item"))
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace("alpha - Files") == 0 }) {
+		t.Fatal("Close didn't close the window")
+	}
+}
+
+// Recent files per activity: a file used in Home (as an app records it in
+// recently-used.xbel) is tagged Home's by the daemon; the launcher lists
+// it there, not in Main.
+func TestRecentFilesPerActivity(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, LegacyShortcuts: true, Settings: map[string]any{
+		"activities.enabled": true,
+		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
+		"activities.current": "home",
+	}})
+	bar := s.Bar()
+	bar.WaitFor(uitest.Named("Activity: Home"))
+	doc := filepath.Join(s.Home, "budget.ods")
+	os.WriteFile(doc, nil, 0o644)
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	xbel := `<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0"><bookmark href="file://` + doc + `" added="` + now + `" modified="` + now + `" visited="` + now + `"/></xbel>`
+	tmp := filepath.Join(s.Home, ".local/share/recently-used.xbel.tmp")
+	os.MkdirAll(filepath.Dir(tmp), 0o700)
+	os.WriteFile(tmp, []byte(xbel), 0o600)
+	os.Rename(tmp, filepath.Join(s.Home, ".local/share/recently-used.xbel"))
+	s.WaitSetting("activities.recentFiles", map[string]any{doc: "home"})
+
+	search := uitest.Named("Search").Role("text")
+	found := uitest.Named("budget.ods").Role("list item")
+	bar.Press("super")
+	bar.WaitFor(search)
+	bar.Type("budget")
+	bar.WaitFor(found)
+	bar.Press("Escape")
+	bar.Gone(search)
+
+	bar.Press("super+shift+a")
+	bar.WaitFor(uitest.Named("Activity: Main"))
+	bar.Press("super")
+	bar.WaitFor(search)
+	bar.Type("budget")
+	time.Sleep(500 * time.Millisecond)
+	if _, ok := bar.Find(found); ok {
+		t.Fatal("Home's file is listed in Main")
 	}
 }

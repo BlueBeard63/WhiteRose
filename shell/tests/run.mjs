@@ -1,4 +1,4 @@
-// Tests for the shell's pure JS (Calc.js, Search.js, DragData.js, QuickSettings.js, Notifications.js, CalendarGrid.js, Displays.js, Keys.js, Sun.js, Wallpapers.js, Shot.js, Note.js, Agenda.js, Users.js, Updates.js, Files Format.js, Tabs.js, Reorder.js, FilesActions.js the Snapping page's Zones.js the Window rules page's Rules.js, Report.js, Memory.js, Notepad's Placeholder.js, Shortcuts.js and .github/scripts/old-version.js). Run: node shell/tests/run.mjs
+// Tests for the shell's pure JS (Calc.js, Search.js, DragData.js, QuickSettings.js, Notifications.js, CalendarGrid.js, Displays.js, Keys.js, Sun.js, Wallpapers.js, Shot.js, Note.js, Agenda.js, Users.js, Updates.js, Files Format.js, Tabs.js, Reorder.js, FilesActions.js the Snapping page's Zones.js the Window rules page's Rules.js, Report.js, Memory.js, Notepad's Placeholder.js, Shortcuts.js, Gestures.js, Strip.js, the Activities page's Activities.js and .github/scripts/old-version.js). Run: node shell/tests/run.mjs
 // The files are QML JS libraries; strip the `.pragma library` line and load them.
 import { readFileSync } from "node:fs";
 import * as fs from "node:fs";
@@ -13,8 +13,10 @@ function load(file, names, deps = {}) {
     const src = readFileSync(join(here, "..", file), "utf8").replace(/^\.pragma library\s*$/m, "").replace(/^\.import .*$/gm, "");
     return new Function(...Object.keys(deps), `${src}\nreturn { ${names.join(", ")} };`)(...Object.values(deps));
 }
-const Calc = load("Calc.js", ["evaluate"]);
-const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote"]);
+const Calc = load("Calc.js", ["evaluate", "calculate"]);
+const CalcInput = load("../apps/calculator/qml/Input.js", ["operandRange", "transform", "keys"]);
+const Clocks = load("Clocks.js", ["duration", "remaining", "elapsed", "alarmTime", "alarmNext", "repeat", "offset", "zoneTime", "zoneDate", "idle", "idleInterval"]);
+const Search = load("Search.js", ["score", "rankApps", "frequent", "parseRecent", "parseCommands", "matchFiles", "tildify", "matchCommands", "pushHistory", "terminalCommand", "results", "shellQuote", "rankWindows", "sectionOf"]);
 const DragData = load("DragData.js", ["fileUri", "forFiles", "forEntry"]);
 const QS = load("QuickSettings.js", ["uptime", "duration", "batteryLine", "nightLightUntil", "nextProfile", "profileName", "initials", "displayName"]);
 const N = load("Notifications.js", ["ago", "shouldPopup", "popupTimeout", "buttons", "hasDefault", "iconKind", "themedImageName", "rememberApp"]);
@@ -27,7 +29,7 @@ const W = load("Wallpapers.js", ["builtin", "isBuiltin", "expand", "tildify", "p
 const Shot = load("Shot.js", ["fromDrag", "clampMove", "resize", "toRegion", "windowAt", "sizeLabel"]);
 const U = load("settings/modules/users/Users.js", ["suggestName", "nameProblem", "passwordProblem", "lastSeen", "fingers", "fingerName", "nextFinger", "enrollText", "enrollFraction"]);
 const Rep = load("Report.js", ["kinds", "areas", "pickSnapshot", "kindFor", "whereFor", "areaOptions", "titleFor", "newDraft", "fill", "snapshotLabel", "canGoOn", "crashToPrompt", "promptText"]);
-const Mem = load("Memory.js", ["size", "warningText", "appName", "closedText"]);
+const Mem = load("Memory.js", ["size", "warningText", "appName", "closedText", "diagnostics"]);
 const Up = load("settings/modules/updates/Updates.js", ["ago", "day", "headline", "badge", "note", "fraction", "filterSeries", "seriesNote", "releaseFacts", "releaseAction", "newestRelease"]);
 const F = load("../apps/files/qml/Format.js", ["size", "date", "kind", "click", "eta", "stemLength", "fullDate", "exactSize", "hasBit", "withBit", "sumMatch", "pathsAs", "groupName", "fileUrl"]);
 const Ph = load("../apps/notepad/qml/Placeholder.js", ["text"]);
@@ -40,13 +42,163 @@ const Tabs = load("../apps/files/qml/Tabs.js", ["move", "slot", "afterClose", "t
 const Z = load("settings/modules/snapping/Zones.js", ["fallback", "normalize", "valid", "split", "canMerge", "merge", "lines", "moveLine", "click", "remove", "zoneAt", "draw", "add", "aspect", "monitorName", "shown", "save"]);
 const R = load("settings/modules/rules/Rules.js", ["escape", "exactly", "exactApp", "isPair", "patternError", "complete", "parseLength", "lengthText", "set", "move", "remove", "name", "tiling", "position", "opens", "percent", "summary", "zoneCount", "offers"]);
 const P = load("settings/modules/scratchpads/Pads.js", ["ownInstance", "complete", "newId", "make", "name", "place", "size", "summary", "set"], { R });
-const Sc = load("Shortcuts.js", ["groups"], { K });
+const Sc = load("Shortcuts.js", ["groups", "columns"], { K });
+const G = load("Gestures.js", ["DEFAULT", "KINDS", "bindings", "actionOf", "set", "usable", "options", "sheet"]);
+const St = load("Strip.js", ["MAX_ICONS", "shown", "cell", "cellAt", "preview", "caption"]);
+const Act2 = load("settings/modules/activities/Activities.js", ["rename", "remove", "newName", "add", "subtitle"]);
 const Cal = load("CalendarGrid.js", ["key", "monthGrid", "gridRange", "busyDays", "onDay", "dayLabel", "timeRange"]);
+const Tk = load("../apps/tasks/Tasks.js", ["size", "rate", "percent", "name", "rows"]);
+const Im = load("../apps/imager/Imager.js", ["size", "rate", "percent", "eta", "shortHash"]);
+const DriveRequests = load("../apps/files/qml/DriveRequests.js", ["finish", "canOpen"]);
+const TraceProtocol = load("TraceProtocol.js", ["accepts"]);
 
 let passed = 0, failed = 0;
 function test(name, fn) {
     try { fn(); passed++; } catch (e) { failed++; console.error(`FAIL ${name}\n  ${e.message}`); }
 }
+
+test("shell trace commands are bounded, sequential and code-owned", () => {
+    assert.equal(TraceProtocol.accepts(1, "launcher_open", 0, false), true);
+    for (const [id, action, last, busy] of [
+        [0, "sync", 0, false], [33, "sync", 32, false], [1.5, "sync", 0, false],
+        [1, "sync", 1, false], [3, "sync", 1, false], [2, "sync", 1, true],
+        [1, "PRIVATE_REQUEST", 0, false], [1, "__proto__", 0, false]
+    ]) assert.equal(TraceProtocol.accepts(id, action, last, busy), false);
+    const entry = readFileSync(join(here, "..", "shell.qml"), "utf8");
+    assert.match(entry, /LazyLoader\s*\{\s*active: Quickshell\.env\("WHITEROSE_SHELL_TRACE"\) === "1"\s*TraceController \{\}/);
+});
+
+test("a critical memory warning sends people to Task Manager, not to a close action", () => {
+    const text = Mem.warningText({ app: { reason: "growing" } }, "Firefox");
+    assert.equal(text[0], "Memory pressure is critical");
+    assert.ok(text[1].includes("Task Manager"));
+    assert.ok(!text.join(" ").includes("Firefox"));
+});
+test("memory diagnostics describe active swap without copying app details", () => {
+    const text = Mem.diagnostics({ level: "tight", available: 1 << 30, total: 8 * 2 ** 30,
+        swap: { used: 2 ** 30, total: 2 * 2 ** 30, stalling: true, read_rate: 1 << 20 },
+        swap_relief: "io_busy", apps: [{ id: "Firefox", title: "private" }] });
+    assert.ok(text.includes("Memory available: 1024 MiB of 8192 MiB"));
+    assert.ok(text.includes("tight (active swapping with stalls)"));
+    assert.ok(text.includes("1 MiB/s in"));
+    assert.ok(!text.includes("Firefox") && !text.includes("private"));
+});
+test("drive mount completion only navigates its requesting pane", () => {
+    const pane = { path: "/home/me" };
+    const pending = { 42: { pane, path: pane.path } };
+    assert.equal(DriveRequests.finish({}, { id: 42 }).request, null, "another window stays put");
+    const done = DriveRequests.finish(pending, { id: 42 });
+    assert.equal(done.request.pane, pane, "keeps the original pane, not the now-active tab");
+    assert.deepEqual(done.pending, {});
+    assert.equal(DriveRequests.canOpen(done.request), true);
+    pane.path = "/home/me/Documents";
+    assert.equal(DriveRequests.canOpen(done.request), false, "navigation while mounting cancels opening");
+    assert.equal(DriveRequests.canOpen({ pane: null, path: "/home/me" }), false, "closed pane");
+    assert.equal(DriveRequests.finish(done.pending, { id: 42 }).request, null, "duplicate completion");
+});
+
+// ---- Calc --------------------------------------------------------------
+test("clock formatting keeps boundaries, hundredths and half-hour zones", () => {
+    assert.equal(Clocks.duration(1), "00:01");
+    assert.equal(Clocks.duration(60000), "01:00");
+    assert.equal(Clocks.duration(3600000), "01:00:00");
+    assert.equal(Clocks.duration(12345, true), "00:00:12.34");
+    assert.equal(Clocks.remaining({running:true,deadline:1000},2000), 0);
+    assert.equal(Clocks.remaining({running:false,remaining:1234},9999), 1234);
+    assert.equal(Clocks.elapsed({running:true,elapsed:1000,started:2000},5000), 4000);
+    assert.equal(Clocks.repeat([0,4]), "Mon, Fri");
+    assert.equal(Clocks.repeat([]), "Once");
+    assert.equal(Clocks.offset(19800), "5 h 30 min ahead");
+    assert.equal(Clocks.offset(-3600), "1 hour behind");
+    const now = Date.UTC(2026,10,26,15,26);
+    assert.equal(Clocks.zoneTime(now,9*3600), "00:26");
+    assert.equal(Clocks.zoneDate(now,9*3600), "Fri 27 Nov");
+});
+test("idle clocks prioritise alerts then earliest timer, stopwatch and alarm", () => {
+    const state = { timers:[], alarms:[], alerts:[], stopwatch:{running:false} };
+    assert.equal(Clocks.idle(state,0), null);
+    state.alarms.push({id:"a",enabled:true,next:60000,hour:7,minute:30});
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+    state.stopwatch = {running:true,started:0,elapsed:0};
+    assert.equal(Clocks.idle(state,5000).view, "stopwatch");
+    state.timers = [{name:"Later",running:true,deadline:20000},{name:"Soon",running:true,deadline:10000}];
+    assert.equal(Clocks.idle(state,0).label, "Soon");
+    assert.equal(Clocks.idle(state,0).extra, "+1");
+    state.alerts = [{kind:"alarm",name:"Wake-up"}];
+    assert.equal(Clocks.idle(state,0).alert, true);
+    state.alerts[0].silenced = true;
+    assert.equal(Clocks.idle(state,0).value, "Silent");
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+    state.alerts = []; state.timers = [];
+    state.stopwatch.running = false;
+    state.alarms[0].enabled = false; state.alarms[0].snooze = 300000;
+    assert.equal(Clocks.idle(state,0).view, "alarms");
+});
+test("clock presentation sleeps without viewers or while showing static state", () => {
+    const state = { timers:[], alarms:[], alerts:[], stopwatch:{running:false} };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0);
+    state.stopwatch.running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0, "a hidden readout must not poll");
+    assert.equal(Clocks.idleInterval(state, 0, 2), 1000, "multiple viewers share one cadence");
+    state.alerts = [{kind:"alarm"}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "alerts are daemon-driven static labels");
+    state.alerts = []; state.stopwatch.running = false;
+    state.timers = [{running:false, remaining:10000, duration:20000}];
+    assert.equal(Clocks.idleInterval(state, 0, 1), 0, "paused values do not tick");
+    state.timers[0].running = true;
+    assert.equal(Clocks.idleInterval(state, 0, 1), 1000);
+});
+test("visible alarm countdowns wake at their next displayed minute, not every second", () => {
+    const state = { timers:[], alarms:[{enabled:true,next:125000}], alerts:[] };
+    assert.equal(Clocks.idleInterval(state, 0, 1), 5000);
+    assert.equal(Clocks.idleInterval(state, 5000, 1), 60000);
+    assert.equal(Clocks.idleInterval(state, 125000, 1), 0, "the daemon publishes expiry");
+    assert.equal(Clocks.idleInterval(state, 0, 0), 0);
+});
+
+// ---- Task manager ------------------------------------------------------
+test("task manager formats counters, names apps, and filters/sorts rows", () => {
+    assert.equal(Tk.size(null), "Unavailable");
+    assert.equal(Tk.size(0), "0 B");
+    assert.equal(Tk.size(1536), "1.5 KiB");
+    assert.equal(Tk.size(1048576), "1.0 MiB");
+    assert.equal(Tk.rate(undefined), "Unavailable");
+    assert.equal(Tk.rate(2048), "2.0 KiB/s");
+    assert.equal(Tk.percent(null), "Unavailable");
+    assert.equal(Tk.percent(12.34), "12.3%");
+    assert.equal(Tk.name("com.example.Demo"), "Demo");
+    assert.equal(Tk.name("whiterose-tasks"), "tasks");
+    assert.equal(Tk.name(""), "Unknown app");
+    const apps = [
+        { id: "com.a.Alpha", unit: "app-whiterose-com.a.Alpha-1-0.scope", memory: 100, cpu: 5, processes: [{ name: "alpha", pid: 11 }] },
+        { id: "com.b.Beta", unit: "app-whiterose-com.b.Beta-2-0.scope", memory: 300, cpu: 1, processes: [{ name: "beta", pid: 22 }] },
+        { id: "loose", unit: "pid:33", memory: 50, cpu: null, processes: [{ name: "loose", pid: 33 }] },
+    ];
+    // onlyApps hides out-of-scope processes; memory sorts descending.
+    assert.deepEqual(Tk.rows(apps, "", "memory", true).map(a => a.id), ["com.b.Beta", "com.a.Alpha"]);
+    assert.deepEqual(Tk.rows(apps, "", "cpu", true).map(a => a.id), ["com.a.Alpha", "com.b.Beta"]);
+    assert.deepEqual(Tk.rows(apps, "", "name", true).map(a => a.id), ["com.a.Alpha", "com.b.Beta"]);
+    // All processes include loose ones; search matches ids, process names and PIDs.
+    assert.deepEqual(Tk.rows(apps, "33", "memory", false).map(a => a.id), ["loose"]);
+    assert.deepEqual(Tk.rows(apps, "beta", "memory", true).map(a => a.id), ["com.b.Beta"]);
+    assert.equal(Tk.rows(apps, "nothing", "memory", false).length, 0);
+});
+
+// ---- Disk imager -------------------------------------------------------
+test("disk imager formats sizes, rates, percent, eta and hashes", () => {
+    assert.equal(Im.size(32010928128), "32.0 GB");
+    assert.equal(Im.size(5900000000), "5.9 GB");
+    assert.equal(Im.size(16000000000), "16.0 GB");
+    assert.equal(Im.size(0), "0 B");
+    assert.equal(Im.rate(92000000), "92 MB/s");
+    assert.equal(Im.rate(0), "");
+    assert.equal(Im.percent(47, 100), 47);
+    assert.equal(Im.percent(120, 100), 100, "clamped");
+    assert.equal(Im.percent(5, 0), 0, "no total yet");
+    assert.equal(Im.eta(2800000000, 5900000000, 92000000), "about 34s left");
+    assert.equal(Im.eta(100, 100, 50), "", "already done");
+    assert.equal(Im.shortHash("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "e3b0c44298…1b7852b855");
+});
 
 // ---- Calc --------------------------------------------------------------
 test("arithmetic and precedence", () => {
@@ -78,6 +230,99 @@ test("floating point noise is trimmed", () => {
 test("not calculations", () => {
     for (const s of ["", "firefox", "12", "  42 ", "1/0", "2+", "(2+3", "2+3)", "alert(1)", "2+foo", "process.exit()", "sqrt"])
         assert.equal(Calc.evaluate(s), null, JSON.stringify(s));
+});
+
+// ---- Search ------------------------------------------------------------
+test("command parsing keeps the existing blank/dot-name policy without trimming", () => {
+    for (const text of ["", "\n", ".\n..\n.hidden\n", "echo\nfish\n",
+        "\n.hidden\necho\n\nfish", "b\na\na\n .visible\n\tname\nécho\n工具\nx\r\n--flag\n"]) {
+        assert.deepEqual(Search.parseCommands(text), text.split("\n").filter(c => c !== "" && !c.startsWith(".")));
+    }
+    const config = readFileSync(join(here, "..", "LauncherConfig.qml"), "utf8");
+    assert.match(config, /onStreamFinished: root\.commands = Search\.parseCommands\(text\)/);
+    assert.match(config, /Component\.onCompleted: scanCommands\(\)/, "keep the initial scan, including All's exact command matches");
+});
+test("command parsing compacts the one split array instead of allocating a filter result", () => {
+    const names = ["", "alpha", ".hidden", "beta", "", "gamma", ""];
+    let splits = 0;
+    const text = { split(separator) {
+        assert.equal(separator, "\n");
+        splits++;
+        return names;
+    } };
+    assert.equal(Search.parseCommands(text), names);
+    assert.equal(splits, 1);
+    assert.deepEqual(names, ["alpha", "beta", "gamma"]);
+});
+test("large generated command inventories match the previous parser exactly", () => {
+    const names = Array.from({ length: 8192 }, (_, i) =>
+        i % 13 === 0 ? "" : i % 7 === 0 ? `.hidden-${i}` : i % 5 === 0 ? `tool ${i}` : `tool-${i % 4096}`);
+    const text = names.join("\n");
+    assert.deepEqual(Search.parseCommands(text), names.filter(c => c !== "" && !c.startsWith(".")));
+});
+test("unloaded island views ignore animated geometry while selected/fading views stay centred", () => {
+    const island = readFileSync(join(here, "..", "Island.qml"), "utf8");
+    const view = island.slice(island.indexOf("component View: Loader {"), island.indexOf("// ---- keyboard"));
+    assert.match(view, /active: selected \|\| opacity > 0/, "keep loaded until fade-out ends");
+    const expression = view.match(/^\s*x:\s*(.+)$/m)?.[1];
+    assert.ok(expression, "test the actual inline loader's position binding");
+    const position = new Function("view", `with (view) { return (${expression}); }`);
+    const unloaded = { active: false, get parent() { throw Error("inactive parent geometry read"); },
+        get width() { throw Error("inactive view geometry read"); } };
+    assert.equal(position(unloaded), 0);
+    const visible = { active: true, parent: { width: 640 }, width: 160 };
+    assert.equal(position(visible), 240);
+    visible.parent.width = 730;
+    visible.width = 190;
+    assert.equal(position(visible), 270, "active/fading geometry stays reactive");
+});
+test("scientific functions and angle modes share the calculator engine", () => {
+    assert.equal(Calc.calculate("sin(30)+2^3", { angle: "deg" }).result, "8.5");
+    assert.equal(Calc.calculate("asin(0.5)", { angle: "deg" }).result, "30");
+    assert.equal(Calc.evaluate("sin(pi/2)"), "1");
+    assert.equal(Calc.evaluate("acos(1)"), "0");
+    assert.equal(Calc.evaluate("sin(1e-20)"), "1e-20");
+    assert.equal(Calc.evaluate("log2(8)+log10(100)"), "5");
+    assert.equal(Calc.evaluate("cbrt(-27)"), "-3");
+    assert.equal(Calc.evaluate("exp(ln(2))"), "2");
+    assert.equal(Calc.evaluate("sinh(0)+cosh(0)+tanh(0)"), "1");
+    assert.equal(Calc.evaluate("asinh(0)+acosh(1)+atanh(0)"), "0");
+    assert.equal(Calc.evaluate("5!"), "120");
+    assert.equal(Calc.evaluate("fact(0)"), "1");
+    assert.equal(Calc.evaluate("2^3!"), "64");
+    assert.equal(Calc.evaluate("-3!"), "-6");
+    assert.equal(Calc.evaluate("percent(25)*80"), "20");
+    assert.equal(Calc.evaluate("π*2"), Calc.evaluate("tau"));
+    assert.equal(Calc.calculate("42").result, "42", "app accepts bare numbers");
+    assert.equal(Calc.evaluate("42"), null, "launcher still hides bare numbers");
+});
+test("calculator rejects malformed syntax, domain errors and executable input", () => {
+    for (const input of ["1 2+", "2pi", "2(3)", "sqrt 16", "sin()", "1..2", "constructor(1)", "toString(1)",
+        "1/0", "2%0", "sqrt(-1)", "ln(-1)", "asin(2)", "(-1)!", "1.5!", "171!", "exp(10000)",
+        "1e999", "Math.sin(1)", "alert(1)", "globalThis", "x=1", "1;2"]) {
+        assert.equal(Calc.calculate(input).ok, false, input);
+    }
+    assert.equal(Calc.calculate("tan(90)", { angle: "deg" }).ok, false);
+    assert.equal(Calc.calculate("(".repeat(100) + "1" + ")".repeat(100)).ok, false);
+    assert.equal(Calc.calculate("1+".repeat(3000) + "1").ok, false);
+    assert.equal(Calc.calculate("1+".repeat(700) + "1").ok, false);
+    assert.equal(Calc.calculate("-0").result, "0");
+    assert.equal(Calc.calculate("1e-20").result, "1e-20");
+});
+test("calculator operand buttons respect selection, parentheses and exponents", () => {
+    const edit = (text, op) => CalcInput.transform(text, text.length, 0, 0, op).text;
+    assert.equal(edit("12+3", "square"), "12+(3)^2");
+    assert.equal(edit("12+-3", "square"), "12+(-3)^2");
+    assert.equal(edit("2*1e-3", "negate"), "2*-(1e-3)");
+    assert.equal(edit("2+sin(30)", "reciprocal"), "2+1/(sin(30))");
+    assert.equal(edit("(2+3)", "sqrt"), "sqrt((2+3))");
+    assert.equal(edit("25", "percent"), "percent(25)");
+    assert.equal(edit("2+3", "clear"), "2+");
+    assert.equal(edit("12+(3)^2", "clear"), "12+");
+    assert.equal(edit("12+3^-2", "clear"), "12+");
+    assert.equal(CalcInput.transform("12+3", 4, 0, 2, "sqrt").text, "sqrt(12)+3");
+    assert.equal(CalcInput.keys(false).length, 24);
+    assert.equal(CalcInput.keys(true).length, 36);
 });
 
 // ---- Search ------------------------------------------------------------
@@ -443,7 +688,14 @@ test("rules: the header names a rule and says what it does", () => {
     assert.equal(R.summary({ app: "a", title: "^x", float: false, position: [0, "5%"], fullscreen: true }, 2),
         "2 · Title ^x · Tiles · At 0, 5% · Full screen");
     assert.equal(R.summary({ app: "a", monitor: "edid:1", maximized: true }, 3, id => "Dell"), "3 · On Dell · Maximised");
+    assert.equal(R.summary({ app: "a", activity: "every" }, 4), "4 · Every activity");
+    assert.equal(R.summary({ app: "a", activity: "a1" }, 5, null, id => id === "a1" ? "Home" : ""), "5 · Home");
+    assert.equal(R.summary({ app: "a", activity: "gone" }, 6, null, id => ""), "6 · Activity gone");
     assert.equal(R.summary({ app: "a" }, 4), "4 · Does nothing yet");
+    assert.equal(R.summary({ app: "a", gesturesToApp: true }, 4), "4 · Gestures to app");
+    assert.equal(R.summary({ app: "a", gesturesToApp: false }, 4), "4 · Desktop gestures");
+    assert.deepEqual(R.set([{ app: "a", gesturesToApp: true }], 0, "gesturesToApp", false),
+        [{ app: "a", gesturesToApp: false }], "an exception can restore desktop bindings");
     assert.equal(R.summary({ title: "^PiP$", opacity: [1, 0.85], onTop: true }, 6), "6 · Opacity 100% / 85% · On top");
     assert.equal(R.percent(0.849), "85%");
     assert.equal(R.summary({ app: "a", zone: 2 }, 7), "7 · Zone 2");
@@ -1228,6 +1480,9 @@ test("UI text follows the copy rules", () => {
         readFileSync(file, "utf8").split("\n").forEach((line, i) => {
             if (/^\s*(\/\/|\*|import )/.test(line)) return;
             for (const [, text] of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+                // Factorial notation and parser operator alphabets are maths,
+                // not enthusiastic prose.
+                if (["n!", ")!", "+-*/%^()!"].includes(text)) continue;
                 for (const [re, what] of rules) {
                     if (re.test(text)) problems.push(`${file.replace(join(here, "..", ".."), "")}:${i + 1} has ${what}: ${text}`);
                 }
@@ -1257,11 +1512,6 @@ test("memory warning words", () => {
     assert.equal(Mem.size(6.2 * GB), "6.2 GB");
     assert.equal(Mem.size(12.4 * GB), "12 GB");
     assert.equal(Mem.size(850 * (1 << 20)), "850 MB");
-    assert.equal(Mem.warningText({ app: { bytes: 6.2 * GB, growing: true, reason: "growing" } }, "Firefox")[0], "Firefox is using 6.2 GB and still growing");
-    assert.equal(Mem.warningText({ app: { bytes: 9 * GB, reason: "half" } }, "Code")[0], "Code is using 9 GB, more than half of memory");
-    const [t, x] = Mem.warningText({ app: { bytes: 2.1 * GB, reason: "biggest" } }, "Files");
-    assert.equal(t, "Memory is nearly full");
-    assert.ok(x.startsWith("Files is using the most (2.1 GB)."));
 });
 
 test("notepad's empty documents say what they are", () => {
@@ -1375,6 +1625,142 @@ test("shortcut sheet: live keys, turned-off ones left out, yours last", () => {
     // Before the compositor has sent its list: the mouse moves only.
     assert.deepEqual(Sc.groups([]).map(x => x.name), ["Windows"]);
     assert.deepEqual(Sc.groups(undefined)[0].rows.length, 2);
+});
+
+test("shortcut sheet: gestures go under the desktop's shortcuts", () => {
+    const list = [{ id: "launcher", keys: ["SUPER"] }, { id: "custom-1", name: "Mine", command: "x", keys: ["SUPER+P"] }];
+    const g = Sc.groups(list, [{ label: "Switch workspace", keys: ["3 FINGERS", "SWIPE ←→"] }]);
+    assert.deepEqual(g.map(x => x.name), ["Windows", "Desktop", "Gestures", "Yours"]);
+    assert.deepEqual(Sc.columns(g).map(c => c.map(x => x.name)), [["Windows"], ["Desktop", "Gestures"], ["Yours"]]);
+    assert.deepEqual(Sc.groups(list, []).map(x => x.name), ["Windows", "Desktop", "Yours"]);
+});
+
+// ---- The overview's search ---------------------------------------------------
+test("overview search: windows by title or app, not by scattered letters", () => {
+    const ws = [
+        { id: 1, app_id: "code", title: "compositor.go — wm" },
+        { id: 2, app_id: "com.mitchellh.ghostty", title: "~/WhiteRose — nvim" },
+        { id: 3, app_id: "firefox", title: "Codeberg — Mozilla Firefox" },
+    ];
+    assert.deepEqual(Search.rankWindows("code", ws).map(r => r.window.id), [1, 3]);
+    assert.deepEqual(Search.rankWindows("ghostty", ws).map(r => r.window.id), [2]);
+    assert.deepEqual(Search.rankWindows("cwm", ws), [], "scattered letters don't count");
+    assert.deepEqual(Search.rankWindows("  ", ws), []);
+    assert.equal(Search.sectionOf("window"), "Windows");
+    assert.equal(Search.sectionOf("calc"), "Calculator");
+});
+
+// ---- Gestures (Settings › Mouse & touchpad, and the sheet) ----------------------
+test("gestures: three fingers switch workspace and open the overview to start with; app otherwise", () => {
+    assert.equal(G.actionOf(undefined, 3, "swipe-horizontal"), "workspaces");
+    assert.equal(G.actionOf(undefined, 3, "swipe-up"), "overview-open");
+    assert.equal(G.actionOf(undefined, 3, "swipe-down"), "overview-close");
+    assert.equal(G.actionOf(undefined, 3, "pinch-out"), "app");
+    assert.equal(G.actionOf(undefined, 4, "swipe-up"), "app");
+    assert.equal(G.actionOf({}, 3, "swipe-horizontal"), "app", "a saved setting replaces the defaults");
+});
+
+test("gestures: set adds, changes and takes out (app)", () => {
+    let b = G.set(undefined, 3, "swipe-up", "launcher");
+    assert.deepEqual(b, { "3-swipe-horizontal": "workspaces", "3-swipe-up": "launcher",
+                          "3-swipe-down": "overview-close", "3-pinch-in": "overview-open" });
+    b = G.set({ "3-swipe-horizontal": "workspaces", "3-swipe-up": "launcher" }, 3, "swipe-horizontal", "app");
+    assert.deepEqual(b, { "3-swipe-up": "launcher" });
+    assert.equal(G.DEFAULT["3-swipe-horizontal"], "workspaces", "the defaults aren't changed");
+});
+
+test("gestures: the dropdown offers the app, workspaces for left or right, the overview otherwise, and single shortcuts", () => {
+    const shortcuts = [
+        { id: "launcher", name: "App launcher", group: "Shell", defaults: ["SUPER"] },
+        { id: "workspace", name: "Switch to workspace 1–9", group: "Workspaces", defaults: ["SUPER+1-9"] },
+        { id: "focus-direction", name: "Focus window", group: "Windows", defaults: ["SUPER+ARROWS"] },
+        { id: "scratchpad:term", name: "Terminal pad", keys: ["SUPER+GRAVE"] },
+        { id: "custom-1", name: "Open Spotify", command: "spotify", keys: [] },
+    ];
+    assert.deepEqual(G.options("swipe-horizontal", shortcuts).map(o => o.value), ["app", "workspaces", "launcher", "custom-1"]);
+    assert.deepEqual(G.options("pinch-in", shortcuts).map(o => o.value),
+                     ["app", "overview-open", "overview-close", "launcher", "custom-1"]);
+    assert.equal(G.options("swipe-up", shortcuts)[4].hint, "Yours");
+    assert.equal(G.options("swipe-up", shortcuts)[3].hint, "Shell");
+});
+
+test("gestures: the sheet shows what's bound, on four fingers when drag is on", () => {
+    const shortcuts = [{ id: "launcher", name: "App launcher" }];
+    const b = { "3-swipe-horizontal": "workspaces", "3-swipe-up": "launcher", "2-pinch-in": "launcher",
+                "4-swipe-down": "launcher", "3-pinch-out": "gone" };
+    assert.deepEqual(G.sheet(b, false, shortcuts), [
+        { label: "Switch workspace", keys: ["3 FINGERS", "SWIPE ←→"] },
+        { label: "App launcher", keys: ["3 FINGERS", "SWIPE ↑"] },
+        { label: "App launcher", keys: ["4 FINGERS", "SWIPE ↓"] },
+        { label: "App launcher", keys: ["2 FINGERS", "PINCH IN"] },
+    ]);
+    assert.deepEqual(G.sheet(b, true, shortcuts), [
+        { label: "Move a window", keys: ["3 FINGERS", "DRAG"] },
+        { label: "Switch workspace", keys: ["4 FINGERS", "SWIPE ←→"] },
+        { label: "App launcher", keys: ["4 FINGERS", "SWIPE ↑"] },
+        { label: "App launcher", keys: ["2 FINGERS", "PINCH IN"] },
+    ]);
+});
+
+test("strip: at least five workspaces, more when a later one is in use", () => {
+    assert.equal(St.shown(1, []), 5);
+    assert.equal(St.shown(7, [1]), 7);
+    assert.equal(St.shown(2, [2, 8]), 8);
+});
+
+test("strip: a cell's icons, oldest first, then how many more", () => {
+    const ws = [5, 3, 9, 1, 7, 4].map(id => ({ id, workspace: 2 })).concat([{ id: 2, workspace: 1 }]);
+    const c = St.cell(ws, 2);
+    assert.deepEqual(c.windows.map(w => w.id), [1, 3, 4, 5]);
+    assert.equal(c.more, 2);
+    assert.deepEqual(St.cell(ws, 3), { windows: [], more: 0 });
+});
+
+test("strip: which cell the pointer is over", () => {
+    const rects = [{ x: 0, width: 20 }, { x: 23, width: 40 }];
+    assert.equal(St.cellAt(rects, 5), 0);
+    assert.equal(St.cellAt(rects, 30), 1);
+    assert.equal(St.cellAt(rects, 21), -1, "the gap between");
+    assert.equal(St.cellAt(rects, 90), -1);
+});
+
+test("strip: a workspace's preview is its windows on that screen, scaled, bottom first", () => {
+    const screen = { x: 1920, y: 0, width: 2560, height: 1440 };
+    const ws = [
+        { id: 1, workspace: 3, place: [1920 + 1280, 0, 1280, 1440] },
+        { id: 2, workspace: 3, place: [1920, 0, 1280, 720] },
+        { id: 3, workspace: 3, place: [0, 0, 800, 600] },      // the other screen
+        { id: 4, workspace: 2, place: [1920, 0, 100, 100] },   // another workspace
+        { id: 5, workspace: 3, place: null },                  // minimised
+    ];
+    assert.deepEqual(St.preview(ws, 3, screen, 256), [
+        { id: 2, x: 0, y: 0, width: 128, height: 72 },
+        { id: 1, x: 128, y: 0, width: 128, height: 144 },
+    ]);
+    assert.deepEqual(St.preview(ws, 3, null, 256), []);
+});
+
+test("strip: the preview's caption", () => {
+    const ws = [{ id: 1, workspace: 1, title: "notes.md" }, { id: 2, workspace: 1, title: "", app_id: "foot" }];
+    assert.equal(St.caption(ws, 1), "notes.md, foot");
+    assert.equal(St.caption(ws, 4), "No windows");
+});
+
+test("activities page: rename, remove, add", () => {
+    const list = [{ id: "default", name: "Main" }, { id: "a1", name: "Home" }];
+    assert.deepEqual(Act2.rename(list, "a1", "  Gaming "), [{ id: "default", name: "Main" }, { id: "a1", name: "Gaming" }]);
+    assert.equal(Act2.rename(list, "a1", " "), null, "a blank name won't do");
+    assert.equal(Act2.rename(list, "a1", "x".repeat(41)), null);
+    assert.equal(Act2.rename(list, "nope", "X"), null);
+    assert.deepEqual(Act2.remove(list, "a1"), [{ id: "default", name: "Main" }]);
+    assert.deepEqual(Act2.remove(list, "default"), list, "the default stays");
+    const more = Act2.add(list, 255);
+    assert.deepEqual(more[2], { id: "aff", name: "Activity 2" });
+    assert.equal(Act2.add(more.concat([]), 255)[3].id, "affx", "ids stay apart");
+    assert.equal(Act2.newName([{ name: "Activity 2" }]), "Activity 3");
+    assert.equal(Act2.subtitle(5, true), "Current · 5 windows");
+    assert.equal(Act2.subtitle(1, false), "1 window");
+    assert.equal(Act2.subtitle(undefined, false), "No windows");
 });
 
 console.log(`${passed} passed, ${failed} failed`);

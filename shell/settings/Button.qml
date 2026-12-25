@@ -7,7 +7,6 @@ Rectangle {
     property string text
     property string icon
     property string kind: "plain"   // plain | primary | danger | ghost
-    property bool enabled: true
     // Its name (screen readers, tests) where the text alone isn't enough
     // ("Add rule" on every row): else the text.
     property string label
@@ -16,7 +15,7 @@ Rectangle {
     Accessible.name: root.label || root.text || root.icon
     Accessible.onPressAction: if (root.enabled) root.clicked()
     implicitWidth: row.implicitWidth + 22
-    implicitHeight: 30
+    implicitHeight: 32
     width: implicitWidth; height: implicitHeight
     radius: 9
     anchors.verticalCenter: parent?.verticalCenter
@@ -24,6 +23,18 @@ Rectangle {
     color: kind === "primary" ? (mouse.containsMouse ? Qt.lighter(Theme.pearl, 1.04) : Theme.pearl)
          : kind === "ghost" ? (mouse.containsMouse ? Theme.surface2 : "transparent")
          : mouse.containsMouse ? Theme.grip : Theme.surface2
+    activeFocusOnTab: enabled && visible
+    Keys.onReturnPressed: if (enabled) clicked()
+    Keys.onEnterPressed: if (enabled) clicked()
+    Keys.onSpacePressed: if (enabled) clicked()
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: parent.radius + 3
+        color: "transparent"
+        border { width: 2; color: Theme.pearl }
+        visible: root.activeFocus
+    }
     Row {
         id: row
         anchors.centerIn: parent
@@ -48,6 +59,6 @@ Rectangle {
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+        onClicked: { root.forceActiveFocus(Qt.MouseFocusReason); root.clicked(); }
     }
 }

@@ -19,6 +19,7 @@ Scope {
 
         WlSessionLockSurface {
             color: Theme.bg
+            LockBackdrop {}
             LockView {}
         }
     }

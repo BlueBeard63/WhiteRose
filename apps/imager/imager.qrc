@@ -1,0 +1,9 @@
+<!DOCTYPE RCC><RCC version="1.0">
+<qresource prefix="/qt/qml/WhiteRose/Imager/qml">
+    <file alias="Imager.js">Imager.js</file>
+</qresource>
+<qresource prefix="/qt/qml/WhiteRose/Imager/fonts">
+    <file alias="Doto.ttf">../calculator/fonts/Doto.ttf</file>
+    <file alias="OFL.txt">../calculator/fonts/OFL.txt</file>
+</qresource>
+</RCC>

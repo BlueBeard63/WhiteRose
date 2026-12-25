@@ -85,6 +85,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("--backend must be auto, drm, nested or headless, not {other:?}").into()),
     };
     let nested = backend == "nested";
+    // Session services that touch hardware (auto-mount) must never run in
+    // nested development sessions or headless UI tests.
+    std::env::set_var("WHITEROSE_BACKEND", backend);
     match backend {
         "nested" => whiterose_wm::winit::init_winit(&mut event_loop, &mut state)?,
         "headless" => whiterose_wm::headless::init_headless(&mut event_loop, &mut state)?,

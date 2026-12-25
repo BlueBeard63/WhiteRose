@@ -11,9 +11,16 @@ pub struct Switch<W> {
 
 #[derive(Debug, Clone)]
 pub struct Workspaces<W> {
+    /// Stable slot, not the number displayed in the bar.
     active: usize,
-    /// Per workspace, windows in stacking order (last is on top).
+    /// Per stable slot, windows in stacking order (last is on top).
     stacks: Vec<Vec<W>>,
+    /// Displayed number -> stable slot. An unused slot remains available
+    /// for a new workspace, and keeps its saved settings.
+    order: Vec<usize>,
+    spare: Option<usize>,
+    dynamic: bool,
+    dirty: bool,
     /// Every window, most recently focused first. Drives the switchers.
     mru: Vec<W>,
 }
@@ -22,44 +29,131 @@ impl<W: Clone + PartialEq> Workspaces<W> {
     /// Creates `count` empty workspaces. Panics if `count` is 0.
     pub fn new(count: usize) -> Self {
         assert!(count > 0, "need at least one workspace");
-        Workspaces { active: 0, stacks: vec![Vec::new(); count], mru: Vec::new() }
+        Workspaces {
+            active: 0,
+            stacks: vec![Vec::new(); count],
+            order: (0..count).collect(),
+            spare: None,
+            dynamic: false,
+            dirty: false,
+            mru: Vec::new(),
+        }
     }
 
     pub fn count(&self) -> usize {
-        self.stacks.len()
+        self.order.len()
     }
 
     /// Index (0-based) of the visible workspace.
     pub fn active(&self) -> usize {
+        self.order.iter().position(|slot| *slot == self.active).expect("the active slot is visible")
+    }
+
+    pub fn active_slot(&self) -> usize {
         self.active
     }
 
+    pub fn slot(&self, ws: usize) -> Option<usize> {
+        self.order.get(ws).copied()
+    }
+
+    pub fn slots(&self) -> &[usize] {
+        &self.order
+    }
+
+    pub fn needs_reconcile(&self, dynamic: bool) -> bool {
+        self.dynamic != dynamic || dynamic && self.dirty
+    }
+
+    /// Rebuilds the displayed numbers after a batch of changes. Normally
+    /// the active *slot* stays selected. If it emptied, select the closest
+    /// occupied workspace, preferring the preceding one on a tie. A spare
+    /// the user deliberately selected can stay empty without jumping away.
+    pub fn reconcile(&mut self, dynamic: bool) -> bool {
+        let mode_changed = self.dynamic != dynamic;
+        if !self.needs_reconcile(dynamic) {
+            return false;
+        }
+        self.dirty = false;
+        self.dynamic = dynamic;
+        if !dynamic {
+            self.spare = None;
+            self.order = (0..self.stacks.len()).collect();
+            return true;
+        }
+        let old_slot = self.active;
+        let old_active = self.active();
+        let mut occupied: Vec<_> = self.order.iter().copied().filter(|&slot| !self.stacks[slot].is_empty()).collect();
+        let active_empty = self.stacks[self.active].is_empty();
+        let existing_spare = self.spare.filter(|&slot| self.stacks[slot].is_empty());
+        let spare = if occupied.is_empty() && existing_spare.is_none() {
+            Some(self.active)
+        } else {
+            existing_spare.or_else(|| self.stacks.iter().position(Vec::is_empty))
+        };
+        if active_empty && existing_spare != Some(self.active) {
+            self.active = self
+                .order
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| !self.stacks[**slot].is_empty())
+                .min_by_key(|(i, _)| (i.abs_diff(old_active), *i))
+                .map(|(_, &slot)| slot)
+                .or(spare)
+                .expect("there is always a workspace to show");
+        }
+        occupied.extend(spare);
+        self.spare = spare;
+        let changed = mode_changed || occupied != self.order || old_slot != self.active;
+        self.order = occupied;
+        changed
+    }
+
     pub fn windows(&self, ws: usize) -> &[W] {
-        self.stacks.get(ws).map(Vec::as_slice).unwrap_or(&[])
+        self.slot(ws).map(|slot| self.windows_in_slot(slot)).unwrap_or(&[])
+    }
+
+    pub(crate) fn windows_in_slot(&self, slot: usize) -> &[W] {
+        &self.stacks[slot]
     }
 
     pub fn active_windows(&self) -> &[W] {
-        self.windows(self.active)
+        &self.stacks[self.active]
     }
 
     pub fn workspace_of(&self, w: &W) -> Option<usize> {
-        self.stacks.iter().position(|s| s.contains(w))
+        self.order.iter().position(|&slot| self.stacks[slot].contains(w))
     }
 
     /// Adds a new window on the active workspace, on top and focused.
     /// Adding a window that is already tracked just focuses it.
     pub fn add(&mut self, w: W) {
         if self.workspace_of(&w).is_none() {
+            self.dirty |= self.stacks[self.active].is_empty();
             self.stacks[self.active].push(w.clone());
         }
         self.focus(&w);
+    }
+
+    /// Puts a window (from another set of workspaces) on workspace `ws`,
+    /// on top, last in the focus history. Out of range: the last one.
+    pub fn put(&mut self, w: W, ws: usize) {
+        if self.workspace_of(&w).is_some() {
+            return;
+        }
+        let slot = self.order[ws.min(self.count() - 1)];
+        self.dirty |= self.stacks[slot].is_empty();
+        self.stacks[slot].push(w.clone());
+        self.mru.push(w);
     }
 
     /// Forgets a window. Returns the workspace it was on.
     pub fn remove(&mut self, w: &W) -> Option<usize> {
         self.mru.retain(|x| x != w);
         let ws = self.workspace_of(w)?;
-        self.stacks[ws].retain(|x| x != w);
+        let slot = self.order[ws];
+        self.stacks[slot].retain(|x| x != w);
+        self.dirty |= self.stacks[slot].is_empty();
         Some(ws)
     }
 
@@ -67,7 +161,7 @@ impl<W: Clone + PartialEq> Workspaces<W> {
     /// front of the focus history. Unknown windows are ignored.
     pub fn focus(&mut self, w: &W) {
         let Some(ws) = self.workspace_of(w) else { return };
-        let stack = &mut self.stacks[ws];
+        let stack = &mut self.stacks[self.order[ws]];
         stack.retain(|x| x != w);
         stack.push(w.clone());
         self.mru.retain(|x| x != w);
@@ -76,17 +170,18 @@ impl<W: Clone + PartialEq> Workspaces<W> {
 
     /// The most recently focused window on the active workspace.
     pub fn focused(&self) -> Option<&W> {
-        self.mru.iter().find(|w| self.workspace_of(w) == Some(self.active))
+        self.mru.iter().find(|w| self.stacks[self.active].contains(w))
     }
 
     /// Switches workspace. Returns None if `ws` is out of range or already active.
     pub fn switch_to(&mut self, ws: usize) -> Option<Switch<W>> {
-        if ws >= self.count() || ws == self.active {
+        let slot = self.slot(ws)?;
+        if slot == self.active {
             return None;
         }
         let hide = self.stacks[self.active].clone();
-        self.active = ws;
-        Some(Switch { hide, show: self.stacks[ws].clone() })
+        self.active = slot;
+        Some(Switch { hide, show: self.stacks[slot].clone() })
     }
 
     /// Moves a window to another workspace (on top of its stack). Returns
@@ -100,9 +195,12 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         if from == ws {
             return false;
         }
+        let (from, to) = (self.order[from], self.order[ws]);
+        self.dirty |= self.stacks[to].is_empty();
         self.stacks[from].retain(|x| x != w);
-        self.stacks[ws].push(w.clone());
-        ws != self.active
+        self.dirty |= self.stacks[from].is_empty();
+        self.stacks[to].push(w.clone());
+        to != self.active
     }
 
     /// Every window, most recently focused first (for SUPER+TAB).
@@ -158,6 +256,86 @@ mod tests {
         assert_eq!(w.active_windows(), &[1, 2]);
         assert_eq!(w.focused(), Some(&2));
         assert_eq!(w.mru(), &[2, 1]);
+    }
+
+    #[test]
+    fn dynamic_keeps_slots_while_displayed_numbers_close_the_gap() {
+        let mut w = Workspaces::new(4);
+        assert!(w.reconcile(true));
+        assert_eq!(w.slots(), &[0]);
+        for window in 1..=3 {
+            w.switch_to(window - 1);
+            w.add(window);
+            w.reconcile(true);
+        }
+        w.remove(&2);
+        assert!(w.reconcile(true));
+        assert_eq!(w.slots(), &[0, 2, 3]);
+        assert_eq!(w.active(), 1);
+        assert_eq!(w.focused(), Some(&3));
+        assert_eq!(w.workspace_of(&3), Some(1));
+        assert!(w.reconcile(false));
+        assert_eq!(w.slots(), &[0, 1, 2, 3]);
+        assert_eq!(w.active(), 2);
+        assert_eq!(w.focused(), Some(&3));
+    }
+
+    #[test]
+    fn an_empty_selected_spare_stays_but_an_emptied_workspace_moves_focus() {
+        let mut w = Workspaces::new(3);
+        w.reconcile(true);
+        w.add('a');
+        w.reconcile(true);
+        w.switch_to(1);
+        assert!(!w.reconcile(true));
+        assert!(w.active_windows().is_empty());
+
+        w.add('b');
+        w.reconcile(true);
+        w.switch_to(2);
+        w.add('c');
+        w.reconcile(true);
+        assert_eq!(w.slots(), &[0, 1, 2], "at capacity");
+        w.remove(&'c');
+        assert!(w.reconcile(true), "must refocus even if the displayed order didn't change");
+        assert_eq!(w.focused(), Some(&'b'));
+        assert_eq!(w.slots(), &[0, 1, 2], "last slot is the spare again");
+
+        w.remove(&'b');
+        w.reconcile(true);
+        assert_eq!(w.focused(), Some(&'a'));
+        assert_eq!(w.slots(), &[0, 2]);
+        w.switch_to(1);
+        w.remove(&'a');
+        w.reconcile(true);
+        assert_eq!(w.slots(), &[2], "stays on the intentionally empty desktop");
+        assert_eq!(w.active(), 0);
+    }
+
+    #[test]
+    fn closing_the_last_window_keeps_the_existing_spare() {
+        let mut w = Workspaces::new(3);
+        w.reconcile(true);
+        w.add('a');
+        w.reconcile(true);
+        w.remove(&'a');
+        assert!(w.reconcile(true));
+        assert_eq!(w.slots(), &[1]);
+        assert_eq!(w.active_slot(), 1);
+    }
+
+    #[test]
+    fn opting_in_compacts_existing_fixed_workspaces_and_breaks_focus_ties_to_the_left() {
+        let mut w = Workspaces::new(9);
+        w.put('a', 2);
+        w.put('b', 4);
+        w.switch_to(3);
+        w.reconcile(true);
+        assert_eq!(w.slots(), &[2, 4, 0]);
+        assert_eq!(w.focused(), Some(&'a'));
+        w.reconcile(false);
+        assert_eq!(w.active(), 2);
+        assert_eq!(w.windows(4), &['b']);
     }
 
     #[test]

@@ -5,7 +5,6 @@ import qs
 Rectangle {
     id: root
     property bool checked: false
-    property bool enabled: true
     // Its name for screen readers and the UI tests: the row's title if
     // it's in a SettingRow.
     property string label: parent?.rowTitle ?? ""
@@ -16,6 +15,17 @@ Rectangle {
     Accessible.checked: root.checked
     Accessible.onToggleAction: if (root.enabled) root.toggled(!root.checked)
     Accessible.onPressAction: if (root.enabled) root.toggled(!root.checked)
+    activeFocusOnTab: enabled && visible
+    Keys.onSpacePressed: if (enabled) toggled(!checked)
+    Keys.onReturnPressed: if (enabled) toggled(!checked)
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: 12
+        color: "transparent"
+        border { width: 2; color: Theme.pearl }
+        visible: root.activeFocus
+    }
     width: 30; height: 18; radius: 9
     anchors.verticalCenter: parent?.verticalCenter
     color: checked ? Theme.rose : Theme.surface2

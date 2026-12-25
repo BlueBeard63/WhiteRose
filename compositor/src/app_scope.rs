@@ -12,8 +12,8 @@
 //! starts (a user can raise it, not lower it; children inherit it): apps
 //! +300, protected apps +100 (the terminal, and the apps in the
 //! `memory.protected` setting; their scopes also ask systemd-oomd to avoid
-//! them), and an app the memory watcher suspects of leaking +800 (whiterosed
-//! raises it). The compositor, daemon and shell stay at 0: last in line.
+//! them). The memory watcher never changes these scores based on heuristics.
+//! The compositor, daemon and shell stay at 0.
 //!
 //! `systemd-run --user --scope` creates the scope around its own process and
 //! then execs the app, so the app keeps the process id we started (the
@@ -27,10 +27,9 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-/// `oom_score_adj` for apps, protected apps and suspected leakers.
+/// Initial `oom_score_adj` for apps and protected apps.
 pub const ADJ_APP: i32 = 300;
 pub const ADJ_PROTECTED: i32 = 100;
-pub const ADJ_SUSPECT: i32 = 800;
 
 /// Whether `app_id` is protected: in `list` (the `memory.protected`
 /// setting), or the terminal's program. Matched without case, and by the
@@ -39,7 +38,33 @@ pub fn is_protected(app_id: &str, list: &[String], terminal: &str) -> bool {
     let short = |s: &str| s.rsplit('.').next().unwrap_or(s).to_ascii_lowercase();
     let id = app_id.to_ascii_lowercase();
     let term = terminal.split_whitespace().next().map(id_for).unwrap_or_default();
-    let mut names = list.iter().map(String::as_str).chain(std::iter::once(term.as_str())).filter(|n| !n.is_empty());
+    // Keep this list aligned with daemon/internal/memwatch's terminal ids:
+    // every terminal gets launch-time protection, not just the default.
+    let terminals = [
+        "ptyxis",
+        "console",
+        "kgx",
+        "gnome-terminal",
+        "terminal",
+        "vte-terminal",
+        "konsole",
+        "kitty",
+        "alacritty",
+        "foot",
+        "footclient",
+        "wezterm",
+        "ghostty",
+        "xterm",
+        "tilix",
+        "terminator",
+        "blackbox",
+    ];
+    let mut names = list
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(term.as_str()))
+        .chain(terminals)
+        .filter(|n| !n.is_empty());
     names.any(|n| n.eq_ignore_ascii_case(&id) || short(n) == short(&id))
 }
 
@@ -117,7 +142,6 @@ fn raise_oom_score(c: &mut Command, adj: i32) {
     // calls (open, write, close), no allocation.
     let text: &'static [u8] = match adj {
         ADJ_PROTECTED => b"100",
-        ADJ_SUSPECT => b"800",
         _ => b"300",
     };
     // Safety: only open/write/close on a static path and static bytes.
@@ -194,6 +218,9 @@ mod tests {
         assert!(is_protected("firefox", &list, "foot"));
         assert!(!is_protected("org.gnome.Calculator", &list, "foot"));
         assert!(!is_protected("anything", &[], ""));
+        for terminal in ["org.gnome.Ptyxis", "com.mitchellh.ghostty", "org.kde.konsole", "kitty", "foot"] {
+            assert!(is_protected(terminal, &[], "xterm"), "{terminal}, not only the default");
+        }
     }
 
     #[test]

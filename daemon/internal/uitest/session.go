@@ -41,6 +41,12 @@ type Options struct {
 	// Start as on a new install: the first-run app setup is offered
 	// (Settings opens on Apps). Otherwise it counts as done.
 	FirstRun bool
+	// Explicit old bindings for feature tests that exercise optional global
+	// actions. False tests the real, minimal new-install policy.
+	LegacyShortcuts bool
+	// Extra environment for the session (daemon and compositor), e.g. a test
+	// fixture that points a subsystem at made-up files. Overrides the defaults.
+	Env map[string]string
 }
 
 // Session is one isolated WhiteRose session for a test.
@@ -59,7 +65,8 @@ type Session struct {
 	a11y    *a11y
 	layers  []layerInfo
 	// Counts the layer lists the compositor has sent.
-	layersSeen int
+	layersSeen   int
+	shortcutKeys map[string][]string
 }
 
 type layerInfo struct {
@@ -75,6 +82,8 @@ type windowInfo struct {
 	Title    *string `json:"title"`
 	Focused  bool    `json:"focused"`
 	Geometry *[4]int `json:"geometry"`
+	// 1-based.
+	Workspace int `json:"workspace"`
 }
 
 // RepoRoot finds the repository (the folder holding project.yaml) above the
@@ -135,6 +144,17 @@ func Start(t testing.TB, o Options) *Session {
 		os.MkdirAll(filepath.Join(s.Home, d), 0o755)
 	}
 	seed := map[string]any{}
+	if o.LegacyShortcuts {
+		raw, err := os.ReadFile(filepath.Join(repo, "daemon/internal/store/legacy-shortcuts.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string][]string
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			t.Fatal(err)
+		}
+		seed["shortcuts.keys"] = keys
+	}
 	if !o.FirstRun {
 		seed["apps.setupDone"] = true
 	}
@@ -184,7 +204,11 @@ func Start(t testing.TB, o Options) *Session {
 		// The daemon's search indexer: this checkout's Files, never an
 		// installed one on PATH.
 		"WHITEROSE_FILES="+s.binary("WR_UITEST_FILES", "apps/target/debug/whiterose-files"),
+		"WHITEROSE_CLOCKS="+s.binary("WR_UITEST_CLOCKS", "apps/target/debug/whiterose-clocks"),
 	)
+	for k, v := range o.Env {
+		s.cmd.Env = append(s.cmd.Env, k+"="+v)
+	}
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	s.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := s.cmd.Start(); err != nil {
@@ -216,6 +240,24 @@ func Start(t testing.TB, o Options) *Session {
 		t.Fatalf("couldn't reach the compositor:\n%s", s.log.String())
 	}
 	go s.readEvents()
+	if o.LegacyShortcuts {
+		raw, _ := json.Marshal(seed["shortcuts.keys"])
+		var wanted map[string][]string
+		_ = json.Unmarshal(raw, &wanted)
+		if !waitUntil(Patience, func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for id, keys := range wanted {
+				have, ok := s.shortcutKeys[id]
+				if !ok || strings.Join(have, "\x00") != strings.Join(keys, "\x00") {
+					return false
+				}
+			}
+			return true
+		}) {
+			t.Fatal("configured feature-test shortcuts did not reach the compositor")
+		}
+	}
 	return s
 }
 
@@ -306,9 +348,13 @@ func (s *Session) readEvents() {
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for sc.Scan() {
 		var e struct {
-			Event   string       `json:"event"`
-			Windows []windowInfo `json:"windows"`
-			Layers  []layerInfo  `json:"layers"`
+			Event     string       `json:"event"`
+			Windows   []windowInfo `json:"windows"`
+			Layers    []layerInfo  `json:"layers"`
+			Shortcuts []struct {
+				ID   string   `json:"id"`
+				Keys []string `json:"keys"`
+			} `json:"shortcuts"`
 		}
 		if json.Unmarshal(sc.Bytes(), &e) != nil {
 			continue
@@ -322,6 +368,13 @@ func (s *Session) readEvents() {
 			s.mu.Lock()
 			s.layers = e.Layers
 			s.layersSeen++
+			s.mu.Unlock()
+		case "shortcuts":
+			s.mu.Lock()
+			s.shortcutKeys = map[string][]string{}
+			for _, shortcut := range e.Shortcuts {
+				s.shortcutKeys[shortcut.ID] = shortcut.Keys
+			}
 			s.mu.Unlock()
 		}
 	}
@@ -341,6 +394,11 @@ func (s *Session) Spawn(command string) {
 	s.send(map[string]any{"cmd": "spawn", "command": command})
 }
 
+// Launch runs an app with literal arguments (including paths containing spaces).
+func (s *Session) Launch(appID string, argv ...string) {
+	s.send(map[string]any{"cmd": "launch", "app_id": appID, "argv": argv})
+}
+
 // windowAt is the screen position of the window titled `title`.
 func (s *Session) window(title string) (windowInfo, bool) {
 	s.mu.Lock()
@@ -351,6 +409,19 @@ func (s *Session) window(title string) (windowInfo, bool) {
 		}
 	}
 	return windowInfo{}, false
+}
+
+// WindowWorkspace is the workspace (1-based) the window titled `title` is
+// on, shown or not (0: no such window).
+func (s *Session) WindowWorkspace(title string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.windows {
+		if w.Title != nil && *w.Title == title {
+			return w.Workspace
+		}
+	}
+	return 0
 }
 
 // Toplevel is what the compositor says of the window titled `title`: its
@@ -380,6 +451,20 @@ func (s *Session) WindowGeometry(title string) ([4]int, bool) {
 func (s *Session) HasWindow(title string) bool {
 	_, ok := s.window(title)
 	return ok
+}
+
+// AppWindowCount counts all of an app's windows, including hidden workspaces.
+// Useful for checking that opening another file reuses the existing window.
+func (s *Session) AppWindowCount(appID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, w := range s.windows {
+		if w.AppID != nil && *w.AppID == appID {
+			count++
+		}
+	}
+	return count
 }
 
 // layer is where the layer surface named `namespace` (the bar:

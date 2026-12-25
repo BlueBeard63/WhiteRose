@@ -23,15 +23,26 @@ Flickable {
     property var drives: []
     property var tagCounts: ({})
     property var workspaces: []
+    property string listingOwner: ""
+    property int listingRequest: -1
     function refresh() {
         start.places = JSON.parse(Fs.places());
-        const r = JSON.parse(Fs.list("recent:", false, "modified", true, 48, "mixed"));
-        start.recent = r.ok ? r.entries.slice(0, 8) : [];
+        if (start.listingRequest === -1 && start.listingOwner !== "")
+            start.listingRequest = Ops.listFolder(start.listingOwner, "recent:", false, "modified", true, 48, "mixed");
         start.drives = JSON.parse(Fs.storage());
         start.tagCounts = JSON.parse(Fs.tagCounts());
         start.workspaces = JSON.parse(Fs.workspaces());
     }
-    Component.onCompleted: refresh()
+    Connections {
+        target: Ops
+        function onFolderListed(id, path, result) {
+            if (id !== start.listingRequest) return;
+            start.listingRequest = -1;
+            const r = JSON.parse(result);
+            start.recent = r.ok ? r.entries.slice(0, 8) : [];
+        }
+    }
+    Component.onCompleted: { start.listingOwner = Session.listingOwner(); start.refresh() }
     Timer { interval: 5000; repeat: true; running: start.visible && Qt.application.state === Qt.ApplicationActive; onTriggered: start.refresh() }
     Connections { target: Session; function onWorkspacesChanged() { start.refresh() } }
 

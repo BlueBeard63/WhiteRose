@@ -1,0 +1,11 @@
+{
+  "id": "security-keys",
+  "name": "Security Keys",
+  "description": "Enroll a primary and spare FIDO2 key and choose where to use them",
+  "icon": "lock",
+  "category": "personal",
+  "order": 31.5,
+  "version": "1.0.0",
+  "core": false,
+  "keywords": ["security key", "yubikey", "fido2", "PIN", "password", "sudo", "admin", "sign in", "unlock", "recovery"]
+}

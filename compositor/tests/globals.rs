@@ -72,6 +72,7 @@ fn advertises_core_globals() {
         "xdg_wm_base",
         "wl_seat",
         "wl_data_device_manager",
+        "zwlr_data_control_manager_v1",
         "zxdg_output_manager_v1",
         "zwlr_layer_shell_v1",
         // Touchpad gestures (pinch to zoom in browsers).

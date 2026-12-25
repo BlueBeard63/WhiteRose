@@ -19,6 +19,7 @@ Singleton {
     property var settings: ({})
     // The latest system state ({ brightness, airplane, radios, weather, calendars }).
     property var state: null
+    property var clocks: null
 
     // App setup progress: { step, apps, state: running|done|failed, line, error }.
     signal appsEvent(var e)
@@ -31,7 +32,7 @@ Singleton {
     signal reportRequested(string from)
     // A crash record got its snapshot (the "Report this" prompt).
     signal reportSnapshotsEvent(var list)
-    // Memory is running out (the memory watcher names the app at fault).
+    // A system-level memory warning, closure notice, or warning clearance.
     signal memoryWarning(var e)
     signal lockRequested()
     signal unlockRequested()
@@ -90,6 +91,7 @@ Singleton {
         case "settings": root.settings = msg.values; break;
         case "setting": root.apply(msg.key, msg.value); break;
         case "state": root.state = msg; break;
+        case "clocks": root.clocks = msg.state; break;
         case "lock": root.lockRequested(); break;
         case "apps": root.appsEvent(msg); break;
         case "fingerprint": root.fingerprintEvent(msg); break;
@@ -98,6 +100,7 @@ Singleton {
         case "report_show": root.reportRequested(msg.from ?? ""); break;
         case "report_snapshots": root.reportSnapshotsEvent(msg.snapshots ?? []); break;
         case "memory_warning": root.memoryWarning(msg); break;
+        case "memory_warning_cleared": root.memoryWarning(msg); break;
         case "memory_closed": root.memoryWarning(msg); break;
         }
     }
@@ -109,6 +112,7 @@ Singleton {
         parser: SplitParser { onRead: line => root.handle(line) }
         onConnectedChanged: {
             if (connected) return;
+            root.clocks = null;
             // Replies that will never come.
             const waiting = root.pending;
             root.pending = {};

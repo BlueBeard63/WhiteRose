@@ -17,6 +17,7 @@ import "Displays.js" as D
 Column {
     id: page
     spacing: 16
+    property bool embedded: false
 
     readonly property var outputs: Compositor.outputs
     readonly property var caps: Object.assign({ modes: false, rotation: false, position: false, disable: false, vrr: false }, Compositor.outputCaps)
@@ -111,6 +112,7 @@ Column {
     }
 
     PageHeader {
+        visible: !page.embedded
         title: "Displays"
         subtitle: "WhiteRose recognises each monitor by its EDID, not the port it's plugged into."
         Choice {
@@ -129,6 +131,7 @@ Column {
     // (1 px, Shift 10 px). Tiles can't be dragged out of the card.
     Rectangle {
         id: arrange
+        visible: !page.embedded
         width: parent.width
         height: Math.round(Math.max(240, Math.min(380, width * 0.4)))
         radius: 16
@@ -309,7 +312,7 @@ Column {
 
     // ---- the selected monitor ---------------------------------------------------------
     Card {
-        visible: page.current !== null
+        visible: !page.embedded && page.current !== null
         // Header: name, model, how it's identified (narrow: the ID under the name).
         Item {
             id: monHeader
@@ -405,33 +408,7 @@ Column {
                 onAccepted: { const v = parseInt(text); if (!isNaN(v)) page.draft = D.place(page.draft, page.selected, page.current.position[0], v, 0) }
             }
         }
-        SettingRow {
-            readonly property var nativeRes: D.resolutions(page.current?.modes).find(r => r.preferred)
-            title: "Resolution"
-            subtitle: !page.caps.modes ? "Follows the window size" : nativeRes ? "Native " + nativeRes.width + " × " + nativeRes.height : ""
-            dimmed: !page.caps.modes
-            Choice {
-                enabled: page.caps.modes
-                value: page.current?.mode ? page.current.mode.width + "x" + page.current.mode.height : ""
-                options: (page.caps.modes ? D.resolutions(page.current?.modes) : (page.current?.mode ? [page.current.mode] : []))
-                    .map(r => ({ label: r.width + " × " + r.height, value: r.width + "x" + r.height }))
-                onPicked: v => {
-                    const [w, h] = v.split("x").map(Number);
-                    page.edit(page.selected, { mode: D.withResolution(page.current.modes, w, h, page.current.mode?.refresh ?? 60000) });
-                }
-            }
-        }
-        SettingRow {
-            title: "Refresh rate"
-            dimmed: !page.caps.modes
-            Choice {
-                enabled: page.caps.modes
-                value: page.current?.mode?.refresh ?? 0
-                options: (page.current?.mode ? D.refreshes(page.current.modes, page.current.mode.width, page.current.mode.height) : [])
-                    .map(r => ({ label: D.hzLabel(r), value: r }))
-                onPicked: v => page.edit(page.selected, { mode: Object.assign({}, page.current.mode, { refresh: v }) })
-            }
-        }
+        ModeControls { current: page.current; caps: page.caps; onEdited: change => page.edit(page.selected, change) }
         SettingRow {
             title: "Scale"
             subtitle: "Below 100% fits more on screen"
@@ -469,5 +446,20 @@ Column {
                 onToggled: on => page.edit(page.selected, { vrr: on })
             }
         }
+    }
+    SettingRow {
+        visible: page.embedded && page.several
+        title: "Display"
+        Choice {
+            value: page.selected
+            options: page.draft.map((d, i) => ({ label: d.label || d.connector, value: i }))
+            onPicked: v => page.selected = v
+        }
+    }
+    ModeControls {
+        visible: page.embedded && page.current !== null
+        current: page.current
+        caps: page.caps
+        onEdited: change => page.edit(page.selected, change)
     }
 }

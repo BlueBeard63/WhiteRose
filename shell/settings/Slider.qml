@@ -18,11 +18,32 @@ Item {
     signal moved(real value)
     Accessible.role: Accessible.Slider
     Accessible.name: root.label
+    Accessible.onIncreaseAction: root.adjust(root.step)
+    Accessible.onDecreaseAction: root.adjust(-root.step)
+    activeFocusOnTab: !dimmed
+    function adjust(by) { if (!dimmed) root.moved(Math.max(0, Math.min(maximum, value + by))); }
+    Keys.onRightPressed: adjust(step)
+    Keys.onLeftPressed: adjust(-step)
+    Keys.onUpPressed: adjust(step)
+    Keys.onDownPressed: adjust(-step)
+    Keys.onPressed: event => {
+        if (dimmed) return;
+        if (event.key === Qt.Key_Home) { root.moved(0); event.accepted = true; }
+        else if (event.key === Qt.Key_End) { root.moved(maximum); event.accepted = true; }
+    }
     implicitWidth: 220
     implicitHeight: 20
     width: implicitWidth; height: implicitHeight
     anchors.verticalCenter: parent?.verticalCenter
     function setFrom(x) { root.moved(Math.max(0, Math.min(root.maximum, x / width * root.maximum))) }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: 8
+        color: "transparent"
+        border { width: 2; color: Theme.pearl }
+        visible: root.activeFocus
+    }
     Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         width: parent.width; height: 6; radius: 3
@@ -46,7 +67,7 @@ Item {
         preventStealing: true
         hoverEnabled: true
         onExited: root.engaged = false
-        onPressed: m => { root.engaged = true; root.setFrom(m.x - 6) }
+        onPressed: m => { root.forceActiveFocus(Qt.MouseFocusReason); root.engaged = true; root.setFrom(m.x - 6) }
         onPositionChanged: m => { if (pressed) root.setFrom(m.x - 6) }
         // A step a notch (120); a touchpad's fractions add up until they
         // make a step on a coarse slider (else rounding would eat them).

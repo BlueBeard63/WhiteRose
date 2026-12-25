@@ -1385,6 +1385,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "whiterose-calculator"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "libc",
+ "serde",
+ "serde_json",
+ "whiterose-kit",
+]
+
+[[package]]
+name = "whiterose-clocks"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "libc",
+ "serde_json",
+ "whiterose-kit",
+]
+
+[[package]]
 name = "whiterose-files"
 version = "0.1.0"
 dependencies = [
@@ -1414,6 +1441,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "whiterose-imager"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "serde_json",
+ "whiterose-kit",
+]
+
+[[package]]
 name = "whiterose-kit"
 version = "0.1.0"
 dependencies = [
@@ -1433,7 +1472,20 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "libc",
  "serde",
+ "serde_json",
+ "whiterose-kit",
+]
+
+[[package]]
+name = "whiterose-tasks"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
  "serde_json",
  "whiterose-kit",
 ]

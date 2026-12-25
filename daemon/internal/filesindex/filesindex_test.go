@@ -42,7 +42,7 @@ func TestDueAndRead(t *testing.T) {
 	if !Due(ix, now) {
 		t.Error("no index isn't due")
 	}
-	if s := Read(ix); s.Made != 0 || s.Progress != nil {
+	if s := Read(ix); s.Made != 0 || s.MadeMS != 0 || s.Progress != nil {
 		t.Errorf("no index: %+v", s)
 	}
 	os.WriteFile(ix, nil, 0o600)
@@ -67,6 +67,27 @@ func TestDueAndRead(t *testing.T) {
 	os.WriteFile(ix+".progress", b, 0o600)
 	if s := Read(ix); s.Progress != nil {
 		t.Errorf("a dead indexer counts: %+v", s.Progress)
+	}
+}
+
+func TestReadKeepsMillisecondCompletionTime(t *testing.T) {
+	index := filepath.Join(t.TempDir(), "index")
+	if err := os.WriteFile(index, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A small index can finish within the same second as its request.
+	// Truncating completion to seconds would leave Settings busy forever.
+	requested := time.Unix(1_700_000_000, 900_000_000)
+	completed := requested.Add(25 * time.Millisecond)
+	if err := os.Chtimes(index, completed, completed); err != nil {
+		t.Fatal(err)
+	}
+	status := Read(index)
+	if status.Made != completed.Unix() || status.MadeMS != completed.UnixMilli() {
+		t.Fatalf("completion precision lost: %+v; want %v", status, completed)
+	}
+	if status.MadeMS < requested.UnixMilli() {
+		t.Error("a completed index still looks older than its request")
 	}
 }
 

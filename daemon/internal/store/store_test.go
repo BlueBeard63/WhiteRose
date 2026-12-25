@@ -62,6 +62,26 @@ func TestDefaultsSetGetAndPersistence(t *testing.T) {
 	}
 }
 
+func TestAutomaticMemoryClosureIsOptInAndResetReturnsToWarnings(t *testing.T) {
+	s, _ := open(t)
+	var on bool
+	if err := s.GetInto("memory.autoClose", &on); err != nil || on {
+		t.Fatalf("automatic closure default: %v %v", on, err)
+	}
+	if err := s.SetValue("memory.autoClose", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetInto("memory.autoClose", &on); err != nil || !on {
+		t.Fatalf("explicit opt-in ignored: %v %v", on, err)
+	}
+	if err := s.Reset("memory.autoClose"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GetInto("memory.autoClose", &on); err != nil || on {
+		t.Fatalf("reset did not restore warn-only default: %v %v", on, err)
+	}
+}
+
 func TestOnlyTheUserCanReadTheDatabase(t *testing.T) {
 	_, p := open(t)
 	for _, f := range []string{p, filepath.Dir(p)} {
@@ -101,6 +121,7 @@ func TestValidation(t *testing.T) {
 		"bar.seconds":                   `"yes"`,
 		"privacy.lockAfter":             `7`,
 		"privacy.screenOffAfter":        `-1`,
+		"privacy.clipboardKeep":         `250`,
 		"apps.terminal":                 `"ghostty --title x"`,
 		"apps.editor":                   `"/usr/bin/code"`,
 		"files.keys":                    `{"new-tab":"Ctrl+T; rm"}`,
@@ -112,6 +133,7 @@ func TestValidation(t *testing.T) {
 		"files.widths":                  `{"size":5}`,
 		"files.defaultView":             `{"mode":"huge","sortBy":"name","descending":false,"group":""}`,
 		"windows.layout":                `"spiral"`,
+		"windows.workspaces.dynamic":    `"true"`,
 		"windows.layout.workspaces":     `{"10":"dwindle"}`,
 		"windows.layout.monitors":       `{"DP-1":"master"}`,
 		"windows.gaps.inner":            `100`,
@@ -121,6 +143,15 @@ func TestValidation(t *testing.T) {
 		"windows.snap.zones.workspaces": `{"10":{"builtin":[[0,0,1,1]]}}`,
 		"windows.rules":                 `[{"workspace":2}]`,
 		"windows.scratchpads":           `[{"id":"a","command":""}]`,
+		"animations.workspaceSwitch":    `"on"`,
+		"gestures.bindings":             `{"5-swipe-up":"app"}`,
+		"gestures.dragWindow":           `1`,
+		"overview.style":                `"kde"`,
+		"overview.superTap":             `"yes"`,
+		"activities.enabled":            `"on"`,
+		"activities.list":               `[{"id":"home","name":"Home"}]`,
+		"activities.current":            `""`,
+		"activities.overrides":          `{"home":{"windows.gaps.inner":4}}`,
 		"nope.unknown":                  `1`,
 		"Bad Key":                       `1`,
 		"module.x":                      `{not json`,
@@ -131,6 +162,8 @@ func TestValidation(t *testing.T) {
 		}
 	}
 	good := map[string]string{
+		"activities.list":               `[{"id":"default","name":"Main"},{"id":"a1","name":"Home"}]`,
+		"activities.overrides":          `{"a1":{"dock.pinned":["foot.desktop"],"windows.layout.workspaces":{"2":"master"}}}`,
 		"weather.city":                  `"London"`,
 		"weather.latitude":              `51.5`,
 		"module.wallpaper.path":         `"/home/me/bg.png"`,
@@ -158,6 +191,7 @@ func TestValidation(t *testing.T) {
 		"files.defaultView":             `{"mode":"list","sortBy":"modified","descending":true,"group":"modified"}`,
 		"files.indexExclude":            `["~/Videos/Raw"]`,
 		"windows.layout":                `"dwindle"`,
+		"windows.workspaces.dynamic":    `true`,
 		"windows.layout.workspaces":     `{"1":"master","9":"floating"}`,
 		"windows.layout.monitors":       `{"builtin":"dwindle","edid:0123456789ab":"master"}`,
 		"windows.gaps.inner":            `0`,
@@ -195,6 +229,7 @@ func TestWindowRules(t *testing.T) {
 		`[{"app":"a","float":"yes"}]`,
 		`[{"app":"a","zone":0}]`,
 		`[{"app":"a","blur":true}]`,
+		`[{"app":"a","gesturesToApp":"yes"}]`,
 		`{"app":"a"}`,
 	} {
 		if err := s.Set("windows.rules", json.RawMessage(v)); err == nil {
@@ -206,6 +241,7 @@ func TestWindowRules(t *testing.T) {
 		`[{"app":"^org\\.gnome\\.Ptyxis$","workspace":3,"float":true,"size":[900,"60%"],"position":"centre"}]`,
 		`[{"title":"^Picture-in-Picture$","onTop":true,"opacity":[1,0.85],"position":[0,"5%"]}]`,
 		`[{"app":"a","monitor":"edid:0123456789ab","maximized":true,"fullscreen":false,"zone":2}]`,
+		`[{"app":"^FigCraft$","gesturesToApp":true},{"app":"other","gesturesToApp":false}]`,
 	} {
 		if err := s.Set("windows.rules", json.RawMessage(v)); err != nil {
 			t.Errorf("windows.rules = %s refused: %v", v, err)
@@ -447,5 +483,47 @@ func TestMoveToKeyringKeepsTheKeyringsOwn(t *testing.T) {
 	}
 	if _, err := fb.Get("files:seal-key"); !errors.Is(err, ErrNoSecret) {
 		t.Fatal("the database copy is left behind")
+	}
+}
+
+func TestGestureBindings(t *testing.T) {
+	good := []map[string]string{
+		{"3-swipe-horizontal": "workspaces", "3-swipe-up": "launcher", "4-pinch-in": "app"},
+		{"2-pinch-out": "close-window", "4-swipe-down": "custom-1"},
+		{"3-swipe-up": "overview-open", "3-pinch-out": "overview-close"},
+	}
+	for _, m := range good {
+		if err := checkGestures(m); err != nil {
+			t.Errorf("%v: %v", m, err)
+		}
+	}
+	bad := []map[string]string{
+		{"2-swipe-up": "launcher"},
+		{"3-swipe-up": "workspaces"},
+		{"3-pinch": "app"},
+		{"3-swipe-down": "Close Window"},
+		{"3-swipe-horizontal": "overview-open"},
+	}
+	for _, m := range bad {
+		if err := checkGestures(m); err == nil {
+			t.Errorf("%v was accepted", m)
+		}
+	}
+}
+
+// An activity's own value is checked as the key's own would be, and the
+// default activity can't go.
+func TestActivitiesChecks(t *testing.T) {
+	bad := map[string]string{
+		"activities.list":      `[{"id":"default","name":"Main"},{"id":"default","name":"Again"}]`,
+		"activities.overrides": `{"a1":{"windows.layout.workspaces":{"10":"master"}}}`,
+	}
+	for k, v := range bad {
+		if err := Validate(k, json.RawMessage(v)); err == nil {
+			t.Errorf("%s = %s was accepted", k, v)
+		}
+	}
+	if err := Validate("activities.list", json.RawMessage(`[{"id":"default","name":" "}]`)); err == nil {
+		t.Error("a blank name was accepted")
 	}
 }

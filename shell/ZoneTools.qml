@@ -26,7 +26,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 1
             Text { text: Z.monitorName(root.output); color: Theme.text; font { family: Theme.font; pointSize: Theme.pt(13); weight: Font.Medium } }
-            Text { text: root.zones?.ws ? "Workspace " + root.zones.ws : "All workspaces"; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
+            Text { text: root.zones?.ws ? "Workspace " + Compositor.workspaceNumber(root.zones.ws) : "All workspaces"; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
         }
         Segmented {
             anchors.verticalCenter: parent.verticalCenter

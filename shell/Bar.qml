@@ -17,7 +17,7 @@ PanelWindow {
     anchors { top: true; left: true; right: true }
     // Bar + whatever the island's current view needs (held while morphing
     // so the window never resizes mid-animation).
-    implicitHeight: Theme.barHeight + Math.max(island.reserve, quick.reserve, notifications.reserve, calendar.reserve, popups.reserve) + 4
+    implicitHeight: Theme.barHeight + Math.max(island.reserve, quick.reserve, notifications.reserve, calendar.reserve, popups.reserve, workspaces.reserve) + 4
     exclusiveZone: Theme.barHeight
     color: "transparent"
 
@@ -55,7 +55,24 @@ PanelWindow {
             id: left
             anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
             spacing: 6
-            Workspaces { id: workspaces; anchors.verticalCenter: parent.verticalCenter; visible: Daemon.setting("bar.workspaces", true) }
+            // The current activity's name, while activities are on.
+            Text {
+                id: activityName
+                visible: Activities.enabled
+                anchors.verticalCenter: parent.verticalCenter
+                text: Activities.nameOf(Activities.current)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: "Activity: " + text
+                color: Theme.text
+                font { family: Theme.font; pointSize: Theme.pt(11.5); weight: Font.Medium }
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 1; height: 12
+                color: Theme.surface2
+                visible: activityName.visible && workspaces.visible
+            }
+            Workspaces { id: workspaces; screen: root.modelData; anchors.verticalCenter: parent.verticalCenter; visible: Daemon.setting("bar.workspaces", true) }
             // This screen's window layout; a click moves to the next (SUPER+T).
             Trigger {
                 id: layoutButton
@@ -85,6 +102,11 @@ PanelWindow {
             id: right
             anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
             spacing: 4
+            Loader {
+                active: Daemon.setting("bar.tray", true)
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: Tray { window: root }
+            }
             Status {
                 label: "Quick settings"
                 anchors.verticalCenter: parent.verticalCenter

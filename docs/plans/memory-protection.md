@@ -9,6 +9,12 @@ WHITEROSE_APP_SLICE (a made-up app.slice, so nothing real is touched).
 
 ## Where it stands
 
+**Policy update (2026-12-08):** warnings and safe swap-pressure relief remain
+enabled, but `memory.autoClose` now defaults to `false`. Emergency app closure
+requires an explicit opt-in. This prevents WhiteRose's watcher from deliberately
+closing apps by default; it cannot prevent kernel/oomd kills or freezes if the
+system genuinely exhausts memory. Existing explicit settings are preserved.
+
 - Nothing in WhiteRose handles memory running out.
 - The compositor, shell, daemon and every app run in one cgroup: the
   login's `session-N.scope`. Ubuntu runs systemd-oomd, which kills whole
@@ -49,7 +55,8 @@ WHITEROSE_APP_SLICE (a made-up app.slice, so nothing real is touched).
      island says which app and how much ("Firefox is using 6.2 GB and still
      growing") with Close and Not now.
    - **Critical** (full pressure with less than 15% available, or less
-     than 3% available): closes the worst unprotected app itself (asks it
+      than 3% available): warns by default. With `memory.autoClose` explicitly
+      enabled, closes the worst unprotected app itself (asks it
      to close, then kills it after 3 s), and the island says which and
      why. Only if it's big enough for that to help (a tenth of memory, at
      most 1 GB needed): otherwise it's only named, as when Tight.
@@ -61,7 +68,7 @@ WHITEROSE_APP_SLICE (a made-up app.slice, so nothing real is touched).
    - Each forced close writes a crash record with a snapshot, so it can be
      reported like a crash.
 5. **Settings › Apps (or Power & battery) › Memory:** the protected list,
-   whether the watcher may close apps itself (on by default), and a short
+   whether the watcher may close apps itself (off by default), and a short
    history of what it closed.
 
 ## Steps

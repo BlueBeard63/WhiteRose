@@ -326,6 +326,9 @@ impl WhiteRose {
         let windows: Vec<Window> =
             self.space.elements().filter(|w| w.x11_surface().is_some() && !unmanaged(w)).cloned().collect();
         for w in windows {
+            if !Self::startup_resolved(&w) {
+                continue;
+            }
             let Some(x) = w.x11_surface() else { continue };
             let Some(loc) = self.space.element_location(&w) else { continue };
             let next = crate::win::take_x11_next(&w);
@@ -410,6 +413,12 @@ impl XwmHandler for WhiteRose {
         let _ = x.configure(Rectangle::new(loc.into(), x.geometry().size));
         self.assign_window_id(&window);
         self.workspaces.add(window.clone());
+        if x.is_maximized() {
+            self.client_maximize(&window, true);
+        }
+        if x.is_fullscreen() {
+            self.client_fullscreen(&window, true, None);
+        }
         tracing::info!(class = x.class(), workspace = self.workspaces.active() + 1, "X11 window opened");
         self.focus_window(Some(window));
     }
@@ -506,22 +515,22 @@ impl XwmHandler for WhiteRose {
 
     fn maximize_request(&mut self, _: XwmId, x: X11Surface) {
         if let Some(w) = self.x11_window(&x) {
-            self.maximize(&w);
+            self.client_maximize(&w, true);
         }
     }
     fn unmaximize_request(&mut self, _: XwmId, x: X11Surface) {
         if let Some(w) = self.x11_window(&x) {
-            self.unmaximize(&w);
+            self.client_maximize(&w, false);
         }
     }
     fn fullscreen_request(&mut self, _: XwmId, x: X11Surface) {
         if let Some(w) = self.x11_window(&x) {
-            self.fullscreen(&w);
+            self.client_fullscreen(&w, true, None);
         }
     }
     fn unfullscreen_request(&mut self, _: XwmId, x: X11Surface) {
         if let Some(w) = self.x11_window(&x) {
-            self.unfullscreen(&w);
+            self.client_fullscreen(&w, false, None);
         }
     }
     fn minimize_request(&mut self, _: XwmId, x: X11Surface) {
@@ -585,14 +594,16 @@ impl XwmHandler for WhiteRose {
             return;
         }
         self.xwayland.clipboard = None;
+        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
         set_data_device_selection(&self.display_handle, &self.seat, mime_types.clone(), Offer::X11);
-        self.capture_clipboard(mime_types);
+        self.capture_clipboard(mime_types, self.clipboard_generation);
     }
 
     /// The X11 app whose copy was on the clipboard let it go (it quit).
     fn cleared_selection(&mut self, _: XwmId, selection: SelectionTarget) {
         let ours = matches!(current_data_device_selection_userdata(&self.seat).as_deref(), Some(Offer::X11));
         if selection == SelectionTarget::Clipboard && ours {
+            self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
             clear_data_device_selection(&self.display_handle, &self.seat);
         }
     }

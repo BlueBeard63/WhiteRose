@@ -13,11 +13,15 @@ import Quickshell
 Item {
     id: root
 
-    // The switcher (run by the compositor) takes over while ALT+TAB is held.
+    // The switcher (run by the compositor) takes over while ALT+TAB is held,
+    // and the activity picker while SUPER+SHIFT+A is.
     // A view for one screen only leaves the other islands at rest.
-    readonly property string view: Compositor.switcher ? "switcher"
+    readonly property bool picking: (Compositor.activities?.picker ?? null) !== null
+    readonly property string view: Compositor.switcher ? "switcher" : picking ? "activities"
         : ShellState.islandScreen && ShellState.islandScreen !== screenName ? "idle" : ShellState.islandView
     readonly property bool idle: view === "idle"
+    readonly property bool clockShown: idle && Clocks.readout !== null
+        && screenName === (Compositor.activeScreen || Quickshell.screens[0]?.name || "")
     // Views that take the keyboard (each says; see IslandView.qml).
     readonly property bool wantsKeyboard: !idle && (shown?.keyboard ?? false)
 
@@ -25,6 +29,7 @@ Item {
     Connections {
         target: Compositor
         function onSwitcherChanged() { if (Compositor.switcher) ShellState.islandView = "idle" }
+        function onActivitiesChanged() { if (root.picking) ShellState.islandView = "idle" }
     }
 
     // ---- views -------------------------------------------------------------
@@ -44,7 +49,9 @@ Item {
     Timer { id: unpeek; interval: 300; onTriggered: root.peeking = false }
     // The screen this island is on (its bar's), e.g. "DP-1".
     property string screenName: ""
-    readonly property bool tucked: idle && Compositor.islandCovered.includes(screenName) && !peeking && !fullscreen
+    readonly property bool inOverview: Compositor.overview?.outputs?.some(o => o.output === screenName) ?? false
+    readonly property bool tucked: idle && !fullscreen
+        && (inOverview || (Compositor.islandCovered.includes(screenName) && !peeking))
     // A fullscreen window on this screen (the bar sets it).
     property bool fullscreen: false
     // At rest out of sight: in the top edge over a fullscreen window.
@@ -55,7 +62,7 @@ Item {
 
     // Room the bar window must leave below the bar. Grows at once, shrinks only
     // after the morph has finished, so the window never resizes mid-animation.
-    readonly property real wanted: targetHeight + (root.shown?.overhang ?? 0)
+    readonly property real wanted: Math.max(targetHeight, idle && !tucked && !hidden ? 32 : 0) + (root.shown?.overhang ?? 0)
     property real reserve: 18
     onWantedChanged: { if (wanted >= reserve) reserve = wanted; else shrink.restart() }
     Timer { id: shrink; interval: 320; onTriggered: root.reserve = root.wanted }
@@ -65,7 +72,7 @@ Item {
     readonly property var inputs: root.shown ? Array.from(root.shown.inputs) : []
 
     width: shape.width
-    height: shape.height
+    height: Math.max(shape.height, idle && !tucked && !hidden ? 32 : 0)
 
     // ---- shape ---------------------------------------------------------------
     PanelShape {
@@ -93,13 +100,21 @@ Item {
     Timer { id: settle; interval: 200 }
     onViewChanged: settle.restart()
 
-    // Idle: the grip; clicking the island opens the dock.
-    Rectangle {
-        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 8 }
-        width: 30; height: 3; radius: 2
-        opacity: root.idle && !root.tucked && !root.hidden && !root.morphing ? 1 : 0
+    // Idle: an explicit Apps trigger inside the original slim silhouette.
+    // No dock view or thumbnail source is loaded merely to show this.
+    Row {
+        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 1 }
+        spacing: 8
+        opacity: root.idle && !root.clockShown && !root.tucked && !root.hidden && !root.morphing ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 120 } }
-        color: gripMouse.containsMouse ? Theme.muted : Theme.grip
+        Icon { name: "grid"; size: 14; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
+        Text { text: "Apps"; color: Theme.text; font { family: Theme.font; pointSize: Theme.pt(12); weight: Font.Medium } }
+        Text {
+            text: new Set(Compositor.windows.map(w => w.app_id).filter(id => id)).size + " running"
+            color: Theme.secondaryText
+            font { family: Theme.mono; pointSize: Theme.pt(11.5) }
+        }
+        Icon { name: "chevDown"; size: 12; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
     }
     // Tucked: the grip sits in the bar, and the bar's centre is the handle.
     Rectangle {
@@ -119,17 +134,25 @@ Item {
         height: Theme.barHeight
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: ShellState.show("dock")
+        onClicked: if (root.clockShown) Clocks.open(Clocks.readout.view); else ShellState.show("dock")
     }
     MouseArea {
         id: gripMouse
-        visible: root.idle && !root.hidden
+        visible: root.idle && !root.hidden && !root.tucked
         x: shape.bodyX
         width: shape.bodyWidth
-        height: shape.bodyHeight
+        height: root.height
+        Accessible.role: Accessible.Button
+        Accessible.name: root.clockShown ? "Open clocks" : "Apps"
+        Accessible.description: "Open the dock"
+        Accessible.onPressAction: if (root.clockShown) Clocks.open(Clocks.readout.view); else ShellState.show("dock")
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: ShellState.show("dock")
+        onClicked: if (root.clockShown) Clocks.open(Clocks.readout.view); else ShellState.show("dock")
+    }
+    IdleClocks {
+        x: shape.bodyX + 12
+        visible: root.clockShown && !root.tucked && !root.hidden && !root.morphing
     }
 
     // Each view is loaded while it's shown (and while it fades out), centred
@@ -137,7 +160,10 @@ Item {
     component View: Loader {
         required property string name
         readonly property bool selected: root.view === name
-        x: (parent.width - width) / 2
+        // Unloaded views have nothing to centre. Do not subscribe every
+        // inactive loader to the island's animated width; keep fading views
+        // positioned until their existing active/opacity lifetime ends.
+        x: active ? (parent.width - width) / 2 : 0
         y: 0
         active: selected || opacity > 0
         opacity: selected && !root.morphing ? 1 : 0

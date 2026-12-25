@@ -17,6 +17,15 @@ Singleton {
     property int activeWorkspace: 1
     property int workspaceCount: 9
     property var occupiedWorkspaces: []
+    // Nonempty only in dynamic mode, indexed by displayed workspace number.
+    property var workspaceSlots: []
+    readonly property bool dynamicWorkspaces: workspaceSlots.length > 0
+    readonly property var visibleWorkspaceSlots: dynamicWorkspaces ? workspaceSlots : [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    function workspaceSlot(number) { return root.visibleWorkspaceSlots[number - 1] ?? 0 }
+    function workspaceNumber(slot) { return root.dynamicWorkspaces ? root.workspaceSlots.indexOf(Number(slot)) + 1 : Number(slot) }
+    function emptyWorkspace(number) {
+        return root.dynamicWorkspaces && number === root.workspaceCount && !root.occupiedWorkspaces.includes(number);
+    }
     // The active workspace's window layout on each screen, by screen name:
     // "floating", "dwindle" or "master".
     property var windowLayouts: ({})
@@ -30,6 +39,20 @@ Singleton {
     property var switcher: null
     // The snap layout picker while it's open (SnapPicker.qml draws it).
     property var snapPicker: null
+    // The overview (compositor/src/overview.rs; OverviewView.qml draws the
+    // search and titles), null when closed:
+    // { outputs: [{ output, windows: [{ id, x, y, width, height }] }],
+    //   hovered (window id or null), dragging, search (output name) }.
+    property var overview: null
+    // Activities (compositor/src/activities.rs): the current one's id, and
+    // { enabled, current, everywhere: [window id], picker (the chosen card,
+    // one past the last: a new activity; null when closed),
+    // activities: [{ id, windows, places: [[x, y, w, h] as shares of the
+    // screen]}] }.
+    property string activity: "default"
+    // The window menu (WindowMenu.qml): { id, x, y } (global), null when closed.
+    property var windowMenu: null
+    property var activities: null
     // Clipboard history, newest first:
     // { id, time, kind: "text"|"image"|"files", preview, image, files: [{ path, exists }], available }.
     property var clipboard: []
@@ -40,6 +63,10 @@ Singleton {
     property var islandCovered: []
     // Screens with a fullscreen window (the bar isn't drawn there).
     property var fullscreen: []
+    // The screen a view should open on (the focused window's, else the
+    // pointer's): with several monitors it opens on the one in use, and only
+    // that island takes the keyboard. "" (the first/only screen) when unknown.
+    property string activeScreen: ""
 
     // Connected monitors, built-in first: { id, strong, connector, make, model,
     // builtin, physical_mm, modes: [{ width, height, refresh (mHz), preferred }],
@@ -77,6 +104,27 @@ Singleton {
 
     function workspace(n) { send({ cmd: "workspace", n: n }) }
     function moveToWorkspace(n) { send({ cmd: "move_to_workspace", n: n }) }
+    // Activities: go to one (closes the picker), make a new one and go
+    // there, close the picker, put a window on one (null: every activity).
+    // The window menu: close it, or close its window.
+    function closeWindowMenu() { send({ cmd: "close_window_menu" }) }
+    function closeWindowById(id) { send({ cmd: "close_window_by_id", id: id }) }
+    function goToActivity(id) { send({ cmd: "activity", id: id }) }
+    function newActivity() { send({ cmd: "new_activity" }) }
+    function closeActivityPicker() { send({ cmd: "close_activity_picker" }) }
+    // Rename or delete an activity from the picker (its pencil or trash).
+    function startActivityRename(id) { send({ cmd: "start_activity_rename", id: id }) }
+    function deleteActivity(id) { send({ cmd: "delete_activity", id: id }) }
+    function windowActivity(id, activity) { send({ cmd: "window_activity", id: id, activity: activity }) }
+    // Window `id` to workspace `n`, wherever it is (the workspace strip).
+    function moveWindow(id, n) {
+        if (root.dynamicWorkspaces) {
+            const slot = root.workspaceSlot(n);
+            if (slot) send({ cmd: "move_window", id, n, slot, activity: root.activity });
+        } else {
+            send({ cmd: "move_window", id, n });
+        }
+    }
     function spawn(command) { send({ cmd: "spawn", command: command }) }
     // Start an app in its own systemd scope (compositor/src/app_scope.rs:
     // running out of memory then closes that app, not the session). `appId`
@@ -98,6 +146,8 @@ Singleton {
         launch(entry.id, argv, entry.workingDirectory);
     }
     function closeWindow() { send({ cmd: "close_window" }) }
+    // Opens or closes the overview.
+    function setOverview(open) { send({ cmd: "overview", open: open }) }
     // The next window layout on `screenName` (as SUPER+T), saved for the workspace.
     function nextWindowLayout(screenName) { send({ cmd: "next_window_layout", output: screenName }) }
     function screenshot() { send({ cmd: "screenshot" }) }
@@ -136,10 +186,18 @@ Singleton {
         try { msg = JSON.parse(line); } catch (e) { console.warn("whiterose ipc: bad message", line); return; }
         switch (msg.event) {
         case "workspaces":
+            if (root.workspaceSlots.join(",") !== (msg.slots ?? []).join(",")) root.workspaceSlots = msg.slots ?? [];
             root.activeWorkspace = msg.active;
             root.workspaceCount = msg.count;
             root.occupiedWorkspaces = msg.occupied;
+            root.activity = msg.activity || "default";
             root.windowLayouts = msg.layouts ?? {};
+            break;
+        case "activities":
+            root.activities = msg;
+            break;
+        case "window_menu":
+            root.windowMenu = msg.menu;
             break;
         case "focus":
             root.focusedAppId = msg.app_id ?? "";
@@ -153,6 +211,9 @@ Singleton {
             break;
         case "snap_picker":
             root.snapPicker = msg.picker;
+            break;
+        case "overview":
+            root.overview = msg.overview;
             break;
         case "clipboard":
             root.clipboard = msg.entries;
@@ -172,6 +233,7 @@ Singleton {
         case "island":
             root.islandCovered = Array.isArray(msg.covered) ? msg.covered : [];
             root.fullscreen = Array.isArray(msg.fullscreen) ? msg.fullscreen : [];
+            root.activeScreen = msg.active ?? "";
             break;
         case "lock":
             // A restarted shell finds the session still locked: lock again.

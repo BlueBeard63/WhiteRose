@@ -72,7 +72,7 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 	for {
 		var next *uitest.Node
 		for _, n := range settings.LaidOut() {
-			if n.Role == "page tab" && !seen[n.Name] {
+			if n.Role == "page tab" && n.X >= 0 && n.X < 250 && !seen[n.Name] {
 				next = &n
 				break
 			}
@@ -82,12 +82,22 @@ func eachPage(t *testing.T, settings *uitest.Window, visit func(name string)) ma
 		}
 		seen[next.Name] = true
 		tab := uitest.Named(next.Name).Role("page tab")
-		settings.Activate(tab)
+		// Reach clipped entries through the visible search control. Qt's
+		// accessibility coordinates can put an offscreen tab behind the
+		// sticky footer; those aren't safe pointer targets.
+		search := uitest.Named("Search settings").Role("text")
+		settings.Click(search)
+		settings.Press("ctrl+a")
+		settings.Type(next.Name)
+		settings.Press("Return")
 		if !uitest.WaitUntil(func() bool { n, _ := settings.Lookup(tab); return n.Selected() }) {
 			t.Errorf("%s: its tab didn't open", next.Name)
 			continue
 		}
 		visit(next.Name)
+		settings.Click(search)
+		settings.Press("ctrl+a")
+		settings.Press("BackSpace")
 	}
 }
 
@@ -125,7 +135,7 @@ func settingsQuits(t *testing.T, s *uitest.Session) {
 // Closed from outside (SUPER+Q), Settings quits, so opening it again (from
 // the launcher) brings a window back instead of finding a windowless one.
 func TestSettingsOpensAgainAfterSuperQ(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{})
+	s := uitest.Start(t, uitest.Options{LegacyShortcuts: true})
 	settings := s.Settings("")
 	settings.Press("super+q")
 	settings.Closed()
@@ -226,6 +236,53 @@ func TestSettingsSplitZoneTakesASnappedWindow(t *testing.T) {
 	if !inZone {
 		t.Fatalf("not in the lower left zone of a %dx%d screen: %v", screen[2], screen[3], g)
 	}
+}
+
+// Turning on dynamic mode updates the bar and the layout editor together.
+func TestDynamicWorkspacesRenumberTheBarAndKeepLayoutSettings(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+		"bar.workspaceStyle":         "strip",
+		"windows.layout.workspaces":  map[string]any{"2": "master"},
+		"animations.workspaceSwitch": false,
+	}})
+	settings := s.Settings("windows")
+	dynamic := uitest.Named("Dynamic workspaces").Role("check box")
+	settings.ScrollTo(dynamic)
+	settings.Click(dynamic)
+	s.WaitSetting("windows.workspaces.dynamic", true)
+
+	bar := s.Bar()
+	bar.Click(uitest.Named("Workspace 2 (empty)").Role("push button"))
+	dir := filepath.Join(s.Home, "dynamic-workspace")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	title := "dynamic-workspace - Files"
+	s.Open(filesBinary(s)+" "+dir, title)
+	bar.WaitFor(uitest.Named("Workspace 3 (empty)").Role("push button"))
+	bar.Click(uitest.Named("Workspace 1").Role("push button"))
+	settings.Click(uitest.Named("Close").Role("push button"))
+	settings.Closed()
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace(title) == 1 }) {
+		t.Fatalf("Files stayed on workspace %d", s.WindowWorkspace(title))
+	}
+	bar.Gone(uitest.Named("Workspace 3 (empty)").Role("push button"))
+	bar.WaitFor(uitest.Named("Workspace 2 (empty)").Role("push button"))
+	settings = s.Settings("windows")
+	layout := uitest.Named("Workspace 1").Role("combo box").Described("Master")
+	settings.ScrollTo(layout)
+	s.WaitSetting("windows.layout.workspaces", map[string]any{"2": "master"})
+	settings.Click(layout)
+	settings.WaitFor(uitest.Named("Dwindle").Role("menu item"))
+	settings.Activate(uitest.Named("Dwindle").Role("menu item"))
+	s.WaitSetting("windows.layout.workspaces", map[string]any{"2": "dwindle"})
+	settings.ScrollTo(dynamic)
+	settings.Click(dynamic)
+	s.WaitSetting("windows.workspaces.dynamic", false)
+	if !uitest.WaitUntil(func() bool { return s.WindowWorkspace(title) == 2 }) {
+		t.Fatalf("fixed mode did not restore Files to workspace 2: got %d", s.WindowWorkspace(title))
+	}
+	bar.Gone(uitest.Named("Workspace 2 (empty)").Role("push button"))
 }
 
 // Narrow (a half-screen tile): the sidebar is an icon rail; Menu slides the
@@ -402,6 +459,81 @@ func TestSettingsAddARuleFromAnOpenWindow(t *testing.T) {
 	s.WaitSetting("windows.rules", []any{})
 }
 
+// An opening mode is a single action, even when replacing a legacy
+// maximized/fullscreen rule with a startup override.
+func TestSecurityKeysPreviewStartsWithAllSurfacesOff(t *testing.T) {
+	if _, err := os.Stat("/etc/whiterose-security-keys/current"); !os.IsNotExist(err) {
+		t.Skip("requires a host without existing Security Keys enrollment")
+	}
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("security-keys")
+	settings.WaitFor(uitest.Named("Security Keys"))
+	for _, scope := range []string{"Sign in after boot", "Screen unlock", "sudo", "Graphical admin approvals"} {
+		q := uitest.Named("Turn on " + scope).Role("push button")
+		settings.ScrollTo(q)
+		if settings.WaitFor(q).Enabled() {
+			t.Errorf("%s could be enabled without enrolling keys", scope)
+		}
+	}
+}
+
+func TestSettingsWindowRuleStartupChoice(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{
+		"windows.rules": []any{map[string]any{"app": "^code$"}},
+	}})
+	settings := s.Settings("rules")
+	settings.Click(uitest.Named("Edit rule 1").Role("push button"))
+	combo := uitest.Named("Opens").Role("combo box")
+	settings.ScrollTo(combo.Described("Follow layout"))
+	for _, pick := range []struct {
+		label  string
+		action map[string]any
+	}{
+		{"Open normally", map[string]any{"app": "^code$", "startup": "normal"}},
+		{"As it asks", map[string]any{"app": "^code$", "startup": "app"}},
+		{"Maximised", map[string]any{"app": "^code$", "maximized": true}},
+		{"Follow layout", map[string]any{"app": "^code$"}},
+	} {
+		settings.Activate(combo)
+		settings.Activate(uitest.Named(pick.label).Role("menu item"))
+		s.WaitSetting("windows.rules", []any{pick.action})
+	}
+}
+
+// A gesture rule is saved as true/false or removed without disturbing the
+// rule's other actions. It applies to already open windows in the compositor.
+func TestSettingsGestureRule(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Settings: map[string]any{
+		"windows.rules": []any{map[string]any{"app": "^FigCraft$", "workspace": 2}},
+	}})
+	settings := s.Settings("rules")
+	settings.Click(uitest.Named("Edit rule 1").Role("push button"))
+	for _, pick := range []struct {
+		label string
+		value any
+	}{
+		{"Pass to app", true},
+		{"Use desktop bindings", false},
+		{"No override", nil},
+	} {
+		combo := uitest.Named("Touchpad gestures").Role("combo box")
+		// Choice opens above the field when needed. Extra wheel scrolling
+		// after ScrollTo can put this field under the window's top strip.
+		settings.Click(combo)
+		item := settings.WaitFor(uitest.Named(pick.label).Role("menu item"))
+		g := settings.Geometry()
+		if item.Y < 0 || item.Y+item.H > g[3] {
+			t.Errorf("%s is outside the window: %+v in %v", pick.label, item, g)
+		}
+		settings.Activate(uitest.Named(pick.label).Role("menu item"))
+		rule := map[string]any{"app": "^FigCraft$", "workspace": 2}
+		if pick.value != nil {
+			rule["gesturesToApp"] = pick.value
+		}
+		s.WaitSetting("windows.rules", []any{rule})
+	}
+}
+
 // Settings › Scratchpads: a new pad starts as the terminal with SUPER+`;
 // given another command and placed in the middle, it's saved. Its key then
 // starts that app, whose window is the pad's (off the window list), and
@@ -497,6 +629,59 @@ func TestSettingsMouseAndTouchpad(t *testing.T) {
 	}
 }
 
+// Mouse & touchpad › Gestures: a gesture set to a shortcut, one set back
+// to the app, and three-finger drag. (Far down the page: scrolled to, and
+// the dropdowns' items picked through their accessible action.)
+func TestSettingsGestures(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("mouse")
+	pick := func(combo, item string) {
+		settings.ScrollTo(uitest.Named(combo).Role("combo box"))
+		// Up from the bottom edge, so its menu has room below.
+		settings.Wheel(uitest.Named(combo).Role("combo box"), 3)
+		settings.Click(uitest.Named(combo).Role("combo box"))
+		settings.WaitFor(uitest.Named(item).Role("menu item"))
+		settings.Activate(uitest.Named(item).Role("menu item"))
+	}
+	pick("Three fingers, swipe up", "App launcher")
+	s.WaitSetting("gestures.bindings", map[string]any{"3-swipe-horizontal": "workspaces", "3-swipe-up": "launcher",
+		"3-swipe-down": "overview-close", "3-pinch-in": "overview-open"})
+	pick("Three fingers, swipe left or right", "Pass to app")
+	s.WaitSetting("gestures.bindings", map[string]any{"3-swipe-up": "launcher",
+		"3-swipe-down": "overview-close", "3-pinch-in": "overview-open"})
+	settings.ScrollTo(uitest.Named("Drag a window").Role("check box"))
+	settings.Click(uitest.Named("Drag a window").Role("check box"))
+	s.WaitSetting("gestures.dragWindow", true)
+}
+
+// Windows › Overview: SUPER on its own can open it, and the style can
+// turn it off or pick niri's.
+func TestSettingsOverview(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("windows")
+	settings.ScrollTo(uitest.Named("Open with SUPER").Role("check box"))
+	settings.Click(uitest.Named("Open with SUPER").Role("check box"))
+	s.WaitSetting("overview.superTap", true)
+	settings.ScrollTo(uitest.Named("Off").Role("radio button"))
+	settings.Click(uitest.Named("Off").Role("radio button"))
+	s.WaitSetting("overview.style", "off")
+	settings.Click(uitest.Named("GNOME").Role("radio button"))
+	s.WaitSetting("overview.style", "gnome")
+	settings.Click(uitest.Named("niri").Role("radio button"))
+	s.WaitSetting("overview.style", "niri")
+}
+
+// Windows › Workspaces: the slide when switching is on to start with,
+// and the switch turns it off.
+func TestSettingsWorkspaceSlideSwitch(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("windows")
+	settings.Click(uitest.Named("Slide when switching").Role("check box"))
+	s.WaitSetting("animations.workspaceSwitch", false)
+	settings.Click(uitest.Named("Slide when switching").Role("check box"))
+	s.WaitSetting("animations.workspaceSwitch", true)
+}
+
 // Mouse & touchpad › Faster while you hold: Ctrl+Shift to start with;
 // another pick is stored, and how much faster follows a click and then
 // the wheel.
@@ -551,7 +736,9 @@ func TestSettingsAltTabThisWorkspace(t *testing.T) {
 // A slider ignores the wheel until it's clicked: scrolling past one scrolls
 // the page and leaves its value be; clicked, the wheel moves it.
 func TestSettingsSlidersTakeTheWheelOnlyOnceClicked(t *testing.T) {
-	s := uitest.Start(t, uitest.Options{})
+	// The fresh minimal list fits on screen; use an explicitly populated
+	// profile so this still tests scrolling past, not just over, a slider.
+	s := uitest.Start(t, uitest.Options{LegacyShortcuts: true})
 	settings := s.Settings("keyboard")
 	delay := uitest.Named("Repeat delay").Role("slider")
 	before := settings.WaitFor(delay)
@@ -633,4 +820,93 @@ func needsAccounts(t *testing.T) {
 	if err := bus.Object("org.freedesktop.Accounts", "/org/freedesktop/Accounts").Call("org.freedesktop.DBus.Peer.Ping", 0).Err; err != nil {
 		t.Skipf("AccountsService isn't running: %v", err)
 	}
+}
+
+// Top bar › Workspaces: the strip, and its previews (only with the strip).
+func TestSettingsWorkspaceStrip(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("topbar")
+	settings.Click(uitest.Named("Strip").Role("radio button"))
+	s.WaitSetting("bar.workspaceStyle", "strip")
+	settings.ScrollTo(uitest.Named("Workspace previews").Role("check box"))
+	settings.Click(uitest.Named("Workspace previews").Role("check box"))
+	s.WaitSetting("bar.workspacePreviews", true)
+}
+
+// With activities on, what's per activity is saved as the current one's
+// own (here Home's): the default activity's (the plain keys) stays.
+func TestSettingsSavePerActivity(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+		"activities.enabled": true,
+		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
+		"activities.current": "home",
+	}})
+	s.Bar().WaitFor(uitest.Named("Activity: Home"))
+	settings := s.Settings("windows")
+	settings.Click(uitest.Named("Workspace 1").Role("combo box"))
+	settings.WaitFor(uitest.Named("Dwindle").Role("menu item"))
+	settings.Activate(uitest.Named("Dwindle").Role("menu item"))
+	s.WaitSetting("activities.overrides", map[string]any{"home": map[string]any{"windows.layout.workspaces": map[string]any{"1": "dwindle"}}})
+	if got := s.Setting("windows.layout.workspaces"); got != "" && got != "{}" {
+		t.Fatalf("the default activity's layouts changed: %s", got)
+	}
+}
+
+// Window rules › Activity (while activities are on): a rule can open its
+// window on every activity.
+func TestSettingsRuleActivity(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{Shell: true, Settings: map[string]any{
+		"activities.enabled": true,
+		"activities.list":    []map[string]string{{"id": "default", "name": "Main"}, {"id": "home", "name": "Home"}},
+	}})
+	dir := filepath.Join(s.Home, "ruled")
+	os.MkdirAll(dir, 0o755)
+	s.Open(filesBinary(s)+" "+dir, "ruled - Files")
+	settings := s.Settings("rules")
+	settings.Click(uitest.Named("Maximise").Role("push button"))
+	var add *uitest.Node
+	if !uitest.WaitUntil(func() bool {
+		for _, n := range settings.LaidOut() {
+			if n.Role == "push button" && strings.HasPrefix(n.Name, "Add a rule for ") && strings.Contains(n.Name, "files") {
+				add = &n
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("Files isn't offered as an open window")
+	}
+	settings.Click(uitest.Named(add.Name).Role("push button"))
+	settings.Click(uitest.Named("Activity").Role("combo box"))
+	settings.WaitFor(uitest.Named("Every activity").Role("menu item"))
+	settings.Activate(uitest.Named("Every activity").Role("menu item"))
+	if !uitest.WaitUntil(func() bool { return strings.Contains(s.Setting("windows.rules"), `"activity":"every"`) }) {
+		t.Fatalf("the activity wasn't saved: %s", s.Setting("windows.rules"))
+	}
+}
+
+// Settings › Activities: turn them on, add one, rename it in place,
+// delete it.
+func TestSettingsActivitiesPage(t *testing.T) {
+	s := uitest.Start(t, uitest.Options{})
+	settings := s.Settings("activities")
+	settings.Click(uitest.Named("Activities").Role("check box"))
+	s.WaitSetting("activities.enabled", true)
+	settings.Click(uitest.Named("Add activity").Role("push button"))
+	if !uitest.WaitUntil(func() bool { return strings.Contains(s.Setting("activities.list"), `"name":"Activity 2"`) }) {
+		t.Fatalf("no new activity: %s", s.Setting("activities.list"))
+	}
+	settings.Click(uitest.Named("Rename Activity 2").Role("push button"))
+	settings.WaitFor(uitest.Named("Name").Role("text"))
+	settings.Press("ctrl+a")
+	settings.Type("Home")
+	settings.Press("Return")
+	if !uitest.WaitUntil(func() bool { return strings.Contains(s.Setting("activities.list"), `"name":"Home"`) }) {
+		t.Fatalf("not renamed: %s", s.Setting("activities.list"))
+	}
+	if _, ok := settings.Find(uitest.Named("Delete Main")); ok {
+		t.Fatal("the default activity can be deleted")
+	}
+	settings.Click(uitest.Named("Delete Home").Role("push button"))
+	s.WaitSetting("activities.list", []any{map[string]any{"id": "default", "name": "Main"}})
 }

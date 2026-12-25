@@ -15,14 +15,19 @@ func TestParseUnit(t *testing.T) {
 		// A Ghostty tab, moved to a scope of its own: Ghostty.
 		`app-ghostty-surface-transient-3912112.scope`: "ghostty",
 		// Ptyxis and VTE tabs (GNOME Terminal, Console): their terminal.
-		`ptyxis-spawn-e002a034-f916-4085-9df7-1b0f13625b6d.scope`: "org.gnome.Ptyxis",
-		`vte-spawn-1c538dbb-a71e-4a11-bd5f-bb828e5c548c.scope`:    "vte-terminal",
+		`ptyxis-spawn-e002a034-f916-4085-9df7-1b0f13625b6d.scope`:                         "org.gnome.Ptyxis",
+		`vte-spawn-1c538dbb-a71e-4a11-bd5f-bb828e5c548c.scope`:                            "vte-terminal",
+		`snap.firefox.firefox-fe876cd0-5b04-46ab-8fac-760ae1c36dc3.scope`:                 "firefox",
+		`snap.teams-for-linux.teams-for-linux-131611b0-8a96-4687-bd04-0d26c6ab240a.scope`: "teams-for-linux",
+		`snap.code_work.code-131611B0-8A96-4687-BD04-0D26C6AB240A.scope`:                  "code",
 	} {
 		if got, ok := ParseUnit(unit); !ok || got != want {
 			t.Errorf("%s: %q %v, want %q", unit, got, ok, want)
 		}
 	}
-	for _, not := range []string{`app-gnome\x2dsession\x2dmanager.slice`, "session-3.scope", "app-.scope", "app-gnome.scope", "ptyxis-spawn-x.slice"} {
+	for _, not := range []string{`app-gnome\x2dsession\x2dmanager.slice`, "session-3.scope", "app-.scope", "app-gnome.scope", "ptyxis-spawn-x.slice",
+		"snap.firefox.firefox.service", "snap.firefox.firefox.scope", "snap..firefox-fe876cd0-5b04-46ab-8fac-760ae1c36dc3.scope",
+		"snap.firefox.firefox-fe876cd0-5b04-46ab-8fac-760ae1c36dcZ.scope", "app-gnome-../../x.scope"} {
 		if id, ok := ParseUnit(not); ok {
 			t.Errorf("%s: %q", not, id)
 		}

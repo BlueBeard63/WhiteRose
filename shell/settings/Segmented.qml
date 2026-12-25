@@ -21,10 +21,12 @@ Rectangle {
         anchors.centerIn: parent
         spacing: 2
         Repeater {
+            id: segments
             model: root.options
             delegate: Rectangle {
                 id: seg
                 required property var modelData
+                required property int index
                 readonly property bool on: modelData.value === root.value
                 readonly property bool glyph: root.iconOnly && !!modelData.icon
                 Accessible.role: Accessible.RadioButton
@@ -32,8 +34,26 @@ Rectangle {
                 Accessible.checkable: true
                 Accessible.checked: on
                 Accessible.onPressAction: if (!on) root.picked(modelData.value)
+                activeFocusOnTab: on || (index === 0 && !root.options.some(o => o.value === root.value))
+                function step(by) {
+                    const next = (index + by + segments.count) % segments.count;
+                    root.picked(root.options[next].value);
+                    segments.itemAt(next)?.forceActiveFocus();
+                }
+                Keys.onRightPressed: step(1)
+                Keys.onLeftPressed: step(-1)
+                Keys.onSpacePressed: if (!on) root.picked(modelData.value)
+                Keys.onReturnPressed: if (!on) root.picked(modelData.value)
                 width: glyph ? 36 : segText.implicitWidth + 22; height: 24; radius: 8
                 color: on ? Theme.pearl : segMouse.containsMouse ? Theme.grip : "transparent"
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    radius: 11
+                    color: "transparent"
+                    border { width: 2; color: Theme.pearl }
+                    visible: seg.activeFocus
+                }
                 Text {
                     id: segText
                     visible: !seg.glyph
@@ -70,7 +90,7 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: if (!parent.on) root.picked(modelData.value)
+                    onClicked: { seg.forceActiveFocus(Qt.MouseFocusReason); if (!seg.on) root.picked(modelData.value); }
                 }
             }
         }

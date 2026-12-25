@@ -62,7 +62,7 @@ Item {
         usage: LauncherConfig.launches,
         pinned: DockConfig.pinned,
         // Settings > Privacy can keep recent files out of search.
-        files: Daemon.setting("privacy.recentFiles", true) ? recentFiles : [],
+        files: Daemon.setting("privacy.recentFiles", true) ? Activities.recentFiles(recentFiles) : [],
         commands: LauncherConfig.commands,
         history: LauncherConfig.history,
         calcHistory: LauncherConfig.calcHistory,
@@ -76,20 +76,7 @@ Item {
 
     function activate(item) {
         if (!item) return;
-        switch (item.kind) {
-        case "app": Compositor.launchEntry(item.app.entry); LauncherConfig.record(item.app.id); break;
-        case "file": Compositor.launch("", ["xdg-open", item.file.path]); break;
-        case "calc":
-            Quickshell.clipboardText = item.result;
-            LauncherConfig.recordCalculation(item.expr, item.result);
-            break;
-        case "cmd":
-            Compositor.launch("", item.terminal
-                ? Search.terminalCommand(Quickshell.env("TERMINAL") || "ptyxis", item.cmd)
-                : ["sh", "-c", item.cmd]);
-            LauncherConfig.recordCommand(item.cmd);
-            break;
-        }
+        LauncherConfig.open(item);
         close();
     }
 

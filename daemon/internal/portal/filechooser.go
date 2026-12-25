@@ -77,6 +77,14 @@ func Args(title string, opts map[string]dbus.Variant, save, folderOnly bool) []s
 	if title != "" {
 		a = append(a, "--title", title)
 	}
+	if v, ok := opts["accept_label"]; ok {
+		if label, ok := v.Value().(string); ok {
+			label = strings.Join(strings.Fields(label), " ")
+			if label != "" && len([]rune(label)) <= 60 {
+				a = append(a, "--accept-label", label)
+			}
+		}
+	}
 	var b bool
 	switch {
 	case folderOnly:
@@ -224,17 +232,24 @@ func answer(paths []string, code uint32) (uint32, map[string]dbus.Variant, *dbus
 	return code, res, nil
 }
 
+func withParent(args []string, parent string) []string {
+	if len(parent) <= 256 && (strings.HasPrefix(parent, "wayland:") || strings.HasPrefix(parent, "x11:")) {
+		return append(args, "--parent", parent)
+	}
+	return args
+}
+
 func (fc *FileChooser) OpenFile(handle dbus.ObjectPath, appID, parent, title string, opts map[string]dbus.Variant) (uint32, map[string]dbus.Variant, *dbus.Error) {
-	return answer(fc.pick(handle, Args(title, opts, false, false)))
+	return answer(fc.pick(handle, withParent(Args(title, opts, false, false), parent)))
 }
 
 func (fc *FileChooser) SaveFile(handle dbus.ObjectPath, appID, parent, title string, opts map[string]dbus.Variant) (uint32, map[string]dbus.Variant, *dbus.Error) {
-	return answer(fc.pick(handle, Args(title, opts, true, false)))
+	return answer(fc.pick(handle, withParent(Args(title, opts, true, false), parent)))
 }
 
 // SaveFiles: a folder for several files (opts "files": their names).
 func (fc *FileChooser) SaveFiles(handle dbus.ObjectPath, appID, parent, title string, opts map[string]dbus.Variant) (uint32, map[string]dbus.Variant, *dbus.Error) {
-	paths, code := fc.pick(handle, Args(title, opts, false, true))
+	paths, code := fc.pick(handle, withParent(Args(title, opts, false, true), parent))
 	if code != Success {
 		return answer(nil, code)
 	}

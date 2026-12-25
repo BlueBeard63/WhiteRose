@@ -1,6 +1,6 @@
 // Keyboard & shortcuts (Figma: "Settings - Keyboard & shortcuts"): layouts
-// (SUPER+SPACE switches), key repeat, and every shortcut, each bound to an
-// action so anything can be remapped. Your own shortcuts run a command.
+// key repeat, and assigned shortcuts. Add shortcut offers unassigned
+// built-in actions and saved commands. Your own shortcuts run a command.
 //
 // Recording a shortcut: the compositor pauses its shortcuts so the keys
 // reach this page. A combo another shortcut uses is shown with a warning;
@@ -46,16 +46,19 @@ Column {
         page.held = "";
         page.captured = "";
         page.recordError = "";
+        if (keysOf(id).length === 0) { page.group = "All"; search.text = ""; }
         Compositor.pauseShortcuts(true);
         catcher.forceActiveFocus();
     }
     function stopRecording() {
         if (page.recording === "") return;
+        const restore = catcher.activeFocus;
         page.recording = "";
         page.held = "";
         page.captured = "";
         page.recordError = "";
         Compositor.pauseShortcuts(false);
+        if (restore) Qt.callLater(() => addButton.forceActiveFocus());
     }
     function finish(c) {
         const range = page.shortcuts.find(s => s.id === page.recording)?.range ?? "";
@@ -76,12 +79,64 @@ Column {
         page.save(K.assign(page.state, page.recording, page.captured, page.recordAdd));
         stopRecording();
     }
+    property bool resetting: false
+    property string resetError: ""
+    function resetShortcuts() {
+        if (resetting) return;
+        stopRecording();
+        resetting = true;
+        resetError = "";
+        Daemon.request({ op: "reset_shortcuts" }, (values, error) => {
+            page.resetting = false;
+            if (error) {
+                page.resetError = "Unable to reset shortcuts. " + error;
+                return;
+            }
+            for (const key in values) Daemon.apply(key, values[key]);
+            page.group = "All";
+            search.text = "";
+            resetDialog.close();
+        });
+    }
     Component.onDestruction: if (recording !== "") Compositor.pauseShortcuts(false)
 
-    // Takes the keys while recording.
-    Item {
+    // ---- header -----------------------------------------------------------------
+    PageHeader {
+        title: "Keyboard & shortcuts"
+        subtitle: "Minimal for new installs. Existing shortcuts are kept."
+        Button {
+            id: resetButton
+            text: "Reset to defaults…"
+            icon: "refresh"
+            enabled: Daemon.connected && !page.resetting
+            onClicked: { resetButton.forceActiveFocus(); page.stopRecording(); page.resetError = ""; resetDialog.open(); }
+        }
+        Button { id: addButton; text: "Add shortcut"; icon: "plus"; onClicked: actionDialog.open() }
+    }
+    Dialog {
+        id: resetDialog
+        strip: true
+        inlineHost: resetHost
+        title: "Reset global shortcuts?"
+        subtitle: page.resetError || "Restore minimal defaults and remove custom and scratchpad bindings. App shortcuts stay."
+        initialFocus: cancelReset
+        canClose: !page.resetting
+        footer: [
+            Button { id: cancelReset; text: "Cancel"; enabled: !page.resetting; onClicked: resetDialog.close() },
+            Button { text: "Reset shortcuts"; kind: "primary"; enabled: !page.resetting; onClicked: page.resetShortcuts() }
+        ]
+    }
+    Item { id: resetHost; width: parent.width; height: resetDialog.shownHeight; visible: resetDialog.isOpen }
+
+    // Takes the keys while recording. Focus lands on the visible prompt,
+    // including for an unassigned action that has no row in the list yet.
+    Card {
         id: catcher
-        width: 0; height: 0
+        visible: page.recording !== ""
+        Accessible.role: Accessible.StaticText
+        Accessible.name: "Set shortcut for " + (page.shortcuts.find(s => s.id === page.recording)?.name ?? "")
+        Accessible.description: recordingRow.subtitle
+        border { width: activeFocus ? 2 : 0; color: Theme.pearl }
         property bool superAlone: false
         function mods(e) {
             return { logo: (e.modifiers & Qt.MetaModifier) !== 0, ctrl: (e.modifiers & Qt.ControlModifier) !== 0,
@@ -117,13 +172,22 @@ Column {
             if (K.isModifier(e.key)) page.held = K.combo(mods(e), "");
         }
         onActiveFocusChanged: if (!activeFocus) page.stopRecording()
-    }
-
-    // ---- header -----------------------------------------------------------------
-    PageHeader {
-        title: "Keyboard & shortcuts"
-        subtitle: "Every shortcut is tied to an action, so you can change any of them."
-        Button { text: "Add shortcut"; icon: "plus"; onClicked: customDialog.openFor(null) }
+        SettingRow {
+            id: recordingRow
+            title: catcher.Accessible.name
+            subtitle: page.recordError || (page.clash
+                ? K.spoken(page.captured) + " is used by “" + page.clash.name + "”. Enter replaces it; Esc cancels."
+                : "Press the keys to assign · Esc cancels")
+            subtitleColor: page.recordError || page.clash ? Theme.rose : Theme.secondaryText
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                Repeater {
+                    model: K.caps(page.captured || page.held)
+                    delegate: KeyCap { required property string modelData; text: modelData }
+                }
+            }
+        }
     }
 
     // ---- layouts and repeat ---------------------------------------------------------
@@ -137,7 +201,8 @@ Column {
     Card {
         SettingRow {
             title: "Layouts"
-            subtitle: page.inUse.length > 1 && page.switchKeys ? K.spoken(page.switchKeys) + " to switch" : "The first is the default"
+            height: stacked ? implicitHeight : 54
+            subtitle: page.inUse.length > 1 && page.switchKeys ? K.spoken(page.switchKeys) + " to switch" : "Use the input menu to switch"
             Repeater {
                 model: page.inUse
                 delegate: Rectangle {
@@ -190,12 +255,14 @@ Column {
         }
         SettingRow {
             id: delayRow
+            height: stacked ? implicitHeight : 38
             title: "Repeat delay"
             readonly property int value: Daemon.setting("keyboard.repeatDelay", 300)
             property int shown: value
             onValueChanged: shown = value
             Slider {
                 implicitWidth: 200
+                step: 10
                 value: delayRow.shown - 150; maximum: 850
                 onMoved: v => { delayRow.shown = Math.round((v + 150) / 10) * 10; delaySave.restart() }
             }
@@ -204,12 +271,14 @@ Column {
         }
         SettingRow {
             id: rateRow
+            height: stacked ? implicitHeight : 38
             title: "Repeat rate"
             readonly property int value: Daemon.setting("keyboard.repeatRate", 30)
             property int shown: value
             onValueChanged: shown = value
             Slider {
                 implicitWidth: 200
+                step: 1
                 value: rateRow.shown - 5; maximum: 75
                 onMoved: v => { rateRow.shown = Math.round(v + 5); rateSave.restart() }
             }
@@ -221,11 +290,20 @@ Column {
     // ---- search and groups ---------------------------------------------------------------
     property string query: ""
     property string group: "All"
-    readonly property var groups: ["All", "Shell", "Windows", "Workspaces", "Media"]
-        .concat(page.custom.length > 0 ? ["Custom"] : [], page.pads.length > 0 ? ["Scratchpads"] : [])
+    readonly property var groups: ["All"].concat(["Shell", "Windows", "Workspaces", "Media", "Custom", "Scratchpads"]
+        .filter(g => page.shortcuts.some(s => s.group === g && s.keys.length > 0)))
+    onGroupsChanged: if (!groups.includes(group)) group = "All"
+    readonly property bool hardwareSummary: page.group === "All" && page.query === ""
+        && page.shortcuts.some(s => s.group === "Media" && s.keys.length > 0)
+    readonly property var priority: ["launcher", "lock", "terminal", "close-window", "app-switcher", "dock", "screenshot-region"]
     readonly property var shown: page.shortcuts.filter(s =>
-        (page.group === "All" || s.group === page.group)
+        s.keys.length > 0 && (page.group === "All" || s.group === page.group)
+        && (page.group !== "All" || page.query !== "" || s.group !== "Media")
         && (page.query === "" || [s.name, s.group, s.command ?? "", ...s.keys.map(K.spoken)].some(t => t.toLowerCase().includes(page.query.toLowerCase()))))
+        .sort((a, b) => {
+            const ai = page.priority.indexOf(a.id), bi = page.priority.indexOf(b.id);
+            return (ai < 0 ? page.priority.length : ai) - (bi < 0 ? page.priority.length : bi);
+        })
 
     // (Narrow, the groups wrap under the search box.)
     Flow {
@@ -237,6 +315,8 @@ Column {
             Icon { x: 11; anchors.verticalCenter: parent.verticalCenter; name: "search"; size: 14; color: Theme.muted }
             TextInput {
                 id: search
+                Accessible.role: Accessible.EditableText
+                Accessible.name: "Search shortcuts"
                 anchors { left: parent.left; leftMargin: 32; right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                 color: Theme.text
                 selectionColor: Theme.rose
@@ -248,37 +328,66 @@ Column {
                     visible: search.text === ""
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Search shortcuts"
-                    color: Theme.faint
+                    color: Theme.secondaryText
                     font: search.font
                 }
             }
         }
         Segmented {
+            id: groupTabs
+            visible: implicitWidth <= page.width
             anchors.verticalCenter: undefined // (in a Flow)
             options: page.groups.map(g => ({ label: g, value: g }))
             value: page.group
             onPicked: v => page.group = v
         }
+        Choice {
+            anchors.verticalCenter: undefined // (in a Flow)
+            visible: groupTabs.implicitWidth > page.width
+            label: "Shortcut group"
+            value: page.group
+            options: page.groups.map(g => ({ label: g, value: g }))
+            onPicked: v => page.group = v
+        }
     }
 
     // ---- the shortcuts ----------------------------------------------------------------------
+    component HardwareRow: SettingRow {
+        title: "Hardware controls"
+        subtitle: "Volume, microphone, brightness and playback"
+        Button { text: "Media keys"; label: "Edit hardware shortcuts"; onClicked: page.group = "Media" }
+    }
     Card {
         SettingRow {
-            visible: page.shown.length === 0
+            visible: page.shown.length === 0 && !page.hardwareSummary
             divider: false
-            title: page.shortcuts.length === 0 ? "Waiting for the compositor" : "No shortcuts match"
+            title: page.shortcuts.length === 0 ? "Waiting for the compositor" : page.query || page.group !== "All" ? "No shortcuts match" : "No shortcuts set"
+            subtitle: page.shortcuts.length > 0 ? "Use Add shortcut to choose an action or a terminal command." : ""
         }
         Repeater {
             model: page.shown
-            delegate: Rectangle {
-                id: row
+            delegate: Column {
+                id: slot
                 required property var modelData
                 required property int index
+                width: parent.width
+                HardwareRow { visible: slot.index === 2 && page.hardwareSummary }
+                Rectangle {
+                id: row
+                readonly property var modelData: slot.modelData
+                readonly property int index: slot.index
                 readonly property bool rec: page.recording === modelData.id
                 readonly property bool changed: !modelData.command && JSON.stringify(modelData.keys) !== JSON.stringify(modelData.defaults)
+                activeFocusOnTab: !rec && modelData.keys.length > 0
+                Accessible.role: Accessible.Button
+                Accessible.name: "Change shortcut for " + modelData.name
+                Accessible.onPressAction: page.record(modelData.id, false)
+                Keys.onReturnPressed: page.record(modelData.id, false)
+                Keys.onSpacePressed: page.record(modelData.id, false)
                 width: parent.width
                 height: 54
                 color: rec ? Theme.tint(0.08) : "transparent"
+                border { width: activeFocus ? 2 : 0; color: Theme.pearl }
                 Rectangle { visible: row.index > 0; width: parent.width; height: 1; color: Theme.surface2 }
 
                 Column {
@@ -296,8 +405,9 @@ Column {
                         text: row.rec && page.recordError ? page.recordError
                             : row.rec && page.clash ? K.spoken(page.captured) + " is used by “" + page.clash.name + "”. Saving replaces it."
                             : row.modelData.command ? row.modelData.command
-                            : row.modelData.group + (row.changed ? " · changed" : "")
-                        color: warn ? Theme.rose : Theme.muted
+                            : (row.modelData.defaults.length > 0 ? (row.modelData.group === "Media" ? "Hardware control" : "Core shortcut") : row.modelData.group)
+                                + (row.changed ? " · changed" : "")
+                        color: warn ? Theme.rose : Theme.secondaryText
                         font { family: row.modelData.command && !warn ? Theme.mono : Theme.font; pointSize: Theme.pt(11) }
                     }
                 }
@@ -307,42 +417,9 @@ Column {
                     anchors { right: more.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                     spacing: 10
 
-                    // Recording: what's held, in a dashed box.
-                    Rectangle {
-                        visible: row.rec
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: recRow.implicitWidth + 20; height: 30; radius: 8
-                        color: "transparent"
-                        border { width: 1; color: Theme.pearl }
-                        Row {
-                            id: recRow
-                            anchors.centerIn: parent
-                            spacing: 5
-                            Rectangle { width: 6; height: 6; radius: 3; color: Theme.rose; anchors.verticalCenter: parent.verticalCenter }
-                            Repeater {
-                                model: K.caps(page.captured || page.held)
-                                delegate: KeyCap { required property string modelData; text: modelData }
-                            }
-                            Text {
-                                visible: page.captured === ""
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "…"
-                                color: Theme.muted
-                                font { family: Theme.font; pointSize: Theme.pt(11) }
-                            }
-                        }
-                    }
-                    Text {
-                        visible: row.rec
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: page.captured ? "Enter to save · Esc to cancel" : "Esc to cancel"
-                        color: Theme.faint
-                        font { family: Theme.font; pointSize: Theme.pt(10.5) }
-                    }
-
                     // The keys, each combo a group of caps.
                     Repeater {
-                        model: row.rec ? [] : row.modelData.keys
+                        model: row.modelData.keys
                         delegate: Row {
                             required property string modelData
                             anchors.verticalCenter: parent.verticalCenter
@@ -353,13 +430,6 @@ Column {
                             }
                         }
                     }
-                    Text {
-                        visible: !row.rec && row.modelData.keys.length === 0
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "Off"
-                        color: Theme.faint
-                        font { family: Theme.font; pointSize: Theme.pt(11.5) }
-                    }
                 }
 
                 // Click the keys (or the row) to record new ones.
@@ -367,10 +437,18 @@ Column {
                     anchors { left: parent.left; right: more.left; top: parent.top; bottom: parent.bottom }
                     cursorShape: Qt.PointingHandCursor
                     onClicked: row.rec ? page.stopRecording() : page.record(row.modelData.id, false)
+                    z: -1
                 }
 
                 Rectangle {
                     id: more
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Options for " + row.modelData.name
+                    Accessible.onPressAction: menu.open()
+                    Keys.onReturnPressed: menu.open()
+                    Keys.onSpacePressed: menu.open()
+                    border { width: activeFocus ? 2 : 0; color: Theme.pearl }
                     anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                     width: 28; height: 28; radius: 8
                     color: moreMouse.containsMouse || menu.opened ? Theme.surface2 : "transparent"
@@ -383,6 +461,7 @@ Column {
 
                     Popup {
                         id: menu
+                        focus: true
                         y: more.height + 4
                         x: more.width - width
                         width: Math.max(190, menuList.implicitWidth + 12)
@@ -404,9 +483,15 @@ Column {
                                 model: menu.items
                                 delegate: Rectangle {
                                     required property var modelData
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.MenuItem
+                                    Accessible.name: modelData.label
+                                    Accessible.onPressAction: { menu.close(); modelData.run(); }
+                                    Keys.onReturnPressed: { menu.close(); modelData.run(); }
+                                    Keys.onSpacePressed: { menu.close(); modelData.run(); }
                                     width: Math.max(menu.width - 12, itemText.implicitWidth + 24)
                                     height: 30; radius: 8
-                                    color: itemMouse.containsMouse ? Theme.surface2 : "transparent"
+                                    color: itemMouse.containsMouse || activeFocus ? Theme.surface2 : "transparent"
                                     Text {
                                         id: itemText
                                         anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
@@ -426,8 +511,87 @@ Column {
                         }
                     }
                 }
+                }
             }
         }
+        HardwareRow { visible: page.shown.length <= 2 && page.hardwareSummary }
+    }
+
+    // Add only when needed: unassigned built-ins and saved commands stay out
+    // of the main list. Selecting one records its keys in place.
+    Dialog {
+        id: actionDialog
+        title: "Add shortcut"
+        subtitle: "Choose a built-in action or add a terminal command."
+        icon: "keyboard"
+        initialFocus: actionSearch
+        onOpened: actionSearch.text = ""
+        function choose(id) { close(); Qt.callLater(() => page.record(id, false)); }
+        readonly property var available: page.shortcuts.filter(s => s.keys.length === 0 && s.group !== "Scratchpads"
+            && [s.name, s.group, s.command ?? ""].some(t => t.toLowerCase().includes(actionSearch.text.trim().toLowerCase())))
+        Button { anchors.verticalCenter: undefined; text: "Terminal command…"; icon: "terminal"; onClicked: customDialog.openFor(null) }
+        Field {
+            id: actionSearch
+            width: parent.width
+            label: "Search actions"
+            placeholder: "Search built-in actions or saved commands"
+            Keys.onDownPressed: actionList.focusAt(0)
+            onAccepted: if (actionDialog.available.length > 0) actionDialog.choose(actionDialog.available[0].id)
+        }
+        Text {
+            visible: actionDialog.available.length === 0
+            text: page.shortcuts.length === 0 ? "Waiting for the compositor"
+                : actionSearch.text ? "No actions match. Try another search or add a terminal command." : "All built-in actions already have shortcuts. You can still add a terminal command."
+            width: parent.width
+            wrapMode: Text.Wrap
+            color: Theme.secondaryText
+            font { family: Theme.font; pointSize: Theme.pt(12.5) }
+        }
+        ListView {
+            id: actionList
+            width: parent.width
+            height: Math.min(320, contentHeight)
+            clip: true
+            model: actionDialog.available
+            boundsBehavior: Flickable.StopAtBounds
+            function focusAt(index) {
+                if (count === 0) return;
+                currentIndex = Math.max(0, Math.min(count - 1, index));
+                positionViewAtIndex(currentIndex, ListView.Contain);
+                Qt.callLater(() => currentItem?.forceActiveFocus());
+            }
+            ScrollBar.vertical: ScrollCue {}
+            delegate: Rectangle {
+                id: action
+                required property var modelData
+                required property int index
+                width: ListView.view.width; height: 50; radius: 9
+                activeFocusOnTab: index === actionList.currentIndex
+                Accessible.role: Accessible.Button
+                Accessible.name: "Set shortcut for " + modelData.name
+                Accessible.onPressAction: actionDialog.choose(modelData.id)
+                Keys.onReturnPressed: actionDialog.choose(modelData.id)
+                Keys.onSpacePressed: actionDialog.choose(modelData.id)
+                Keys.onDownPressed: actionList.focusAt(index + 1)
+                Keys.onUpPressed: index === 0 ? actionSearch.focusField() : actionList.focusAt(index - 1)
+                Keys.onPressed: e => {
+                    if (e.key === Qt.Key_Home) actionList.focusAt(0);
+                    else if (e.key === Qt.Key_End) actionList.focusAt(actionList.count - 1);
+                    else { e.accepted = false; return; }
+                    e.accepted = true;
+                }
+                color: actionMouse.containsMouse || activeFocus ? Theme.surface2 : "transparent"
+                border { width: activeFocus ? 2 : 0; color: Theme.pearl }
+                Column {
+                    anchors { left: parent.left; leftMargin: 12; right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                    spacing: 2
+                    Text { width: parent.width; elide: Text.ElideRight; text: action.modelData.name; color: Theme.text; font { family: Theme.font; pointSize: Theme.pt(13); weight: Font.Medium } }
+                    Text { width: parent.width; elide: Text.ElideRight; text: action.modelData.command ? "Saved command · " + action.modelData.command : action.modelData.group; color: Theme.secondaryText; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
+                }
+                MouseArea { id: actionMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: actionDialog.choose(action.modelData.id) }
+            }
+        }
+        footer: [Button { text: "Cancel"; onClicked: actionDialog.close() }]
     }
 
     // ---- add or edit your own ------------------------------------------------------------------
@@ -460,13 +624,14 @@ Column {
             // A new one: record its keys straight away.
             if (!editing) { page.group = "All"; search.text = ""; recordNew.id = id; recordNew.start(); }
         }
-        title: editing ? "Edit shortcut" : "Add shortcut"
-        subtitle: "Runs a command"
+        title: editing ? "Edit shortcut" : "Terminal command"
+        subtitle: "Runs this command when you press its shortcut"
         icon: "terminal"
+        initialFocus: nameField
         Text { text: "Name"; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
-        Field { id: nameField; width: parent.width; placeholder: "Open Files"; onAccepted: commandField.focusField() }
+        Field { id: nameField; width: parent.width; label: "Name"; placeholder: "Open Files"; onAccepted: commandField.focusField() }
         Text { text: "Command"; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
-        Field { id: commandField; width: parent.width; mono: true; placeholder: "nautilus"; onAccepted: customDialog.save() }
+        Field { id: commandField; width: parent.width; label: "Command"; mono: true; placeholder: "nautilus"; onAccepted: customDialog.save() }
         footer: [
             Button { id: cancelCustom; text: "Cancel"; onClicked: customDialog.close() },
             Button { id: saveCustom; text: customDialog.editing ? "Save" : "Add and set keys"; kind: "primary"; enabled: customDialog.valid; onClicked: customDialog.save() }

@@ -24,6 +24,11 @@ Item {
     // (Like a Popup's NoAutoClose: Esc and ‹ back do nothing while busy;
     // its own buttons still close it.)
     property bool canClose: true
+    // Confirmations can focus their safe action and restore the trigger.
+    property Item initialFocus: null
+    property Item returnFocus: null
+    property Item inlineHost: null
+    readonly property real shownHeight: isOpen ? shown.height : 0
     signal opened()
     signal closed()
     // Open (shown in its place at the top of the page, or as its own page).
@@ -32,15 +37,22 @@ Item {
         // One at a time.
         if (SettingsState.asking && SettingsState.asking !== root) SettingsState.asking.close();
         SettingsState.asking = root;
+        returnFocus = root.Window.window?.activeFocusItem ?? null;
         root.isOpen = true;
         root.opened();
-        Qt.callLater(() => shown.forceActiveFocus());
+        Qt.callLater(() => {
+            const item = root.initialFocus ?? shown;
+            if (typeof item.focusField === "function") item.focusField();
+            else item.forceActiveFocus();
+        });
     }
     function close() {
         if (!root.isOpen) return;
         root.isOpen = false;
         if (SettingsState.asking === root) SettingsState.asking = null;
         root.closed();
+        const previous = returnFocus;
+        Qt.callLater(() => { if (previous?.visible && previous?.enabled) previous.forceActiveFocus(); });
     }
     function dismiss() { if (root.canClose) root.close() }
     Keys.onEscapePressed: root.dismiss()
@@ -48,7 +60,7 @@ Item {
 
     FocusScope {
         id: shown
-        parent: root.strip ? SettingsState.stripHost : SettingsState.sheetHost
+        parent: root.strip ? (root.inlineHost ?? SettingsState.stripHost) : SettingsState.sheetHost
         visible: root.isOpen
         width: parent ? parent.width : 0
         height: root.strip ? stripBox.height + 8 : (parent ? parent.height : 0)
@@ -56,24 +68,29 @@ Item {
         // ---- a strip ----
         Rectangle {
             id: stripBox
+            readonly property bool stacked: root.inlineHost !== null && width < foot.implicitWidth + 260
             visible: root.strip
             width: parent.width
-            height: Math.max(52, Math.max(stripText.implicitHeight, body.implicitHeight, foot.implicitHeight) + 20)
+            height: stacked ? stripText.implicitHeight + foot.implicitHeight + 36
+                : Math.max(52, Math.max(stripText.implicitHeight, body.implicitHeight, foot.implicitHeight) + 20)
             radius: 12
             color: Qt.rgba(0.89, 0.70, 0.25, 0.08)
             border { width: 1; color: Qt.rgba(0.89, 0.70, 0.25, 0.45) }
             Icon {
                 id: stripIcon
-                x: 14; anchors.verticalCenter: parent.verticalCenter
+                x: 14
+                y: stripBox.stacked ? 14 : (parent.height - height) / 2
                 name: root.icon || "alert"; size: 15; color: "#E3B341"
             }
             Column {
                 id: stripText
-                anchors { left: stripIcon.right; leftMargin: 10; verticalCenter: parent.verticalCenter }
-                width: Math.min(Math.max(stTitle.implicitWidth, stSub.implicitWidth), parent.width * 0.5)
+                anchors { left: stripIcon.right; leftMargin: 10; verticalCenter: stripBox.stacked ? undefined : parent.verticalCenter }
+                y: stripBox.stacked ? 12 : 0
+                width: stripBox.stacked ? parent.width - x - 14
+                    : Math.min(Math.max(stTitle.implicitWidth, stSub.implicitWidth), parent.width * 0.5)
                 spacing: 1
                 Text { id: stTitle; width: parent.width; elide: Text.ElideRight; text: root.title; color: Theme.text; font { family: Theme.font; pointSize: Theme.pt(12.5); weight: Font.Medium } }
-                Text { id: stSub; visible: text !== ""; width: parent.width; wrapMode: Text.Wrap; text: root.subtitle; color: Theme.muted; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
+                Text { id: stSub; visible: text !== ""; width: parent.width; wrapMode: Text.Wrap; text: root.subtitle; color: Theme.secondaryText; font { family: Theme.font; pointSize: Theme.pt(11.5) } }
             }
         }
 
@@ -150,7 +167,12 @@ Item {
     Row {
         id: foot
         parent: root.strip ? stripBox : footBar
-        anchors { right: parent?.right; rightMargin: root.strip ? 8 : 28; verticalCenter: parent?.verticalCenter }
+        anchors {
+            right: parent?.right; rightMargin: root.strip ? 8 : 28
+            verticalCenter: root.strip && stripBox.stacked ? undefined : parent?.verticalCenter
+            bottom: root.strip && stripBox.stacked ? parent?.bottom : undefined
+            bottomMargin: 10
+        }
         spacing: 8
     }
 }

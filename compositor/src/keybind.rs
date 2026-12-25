@@ -42,6 +42,7 @@ pub const RESTART_CODE: i32 = 42;
 pub enum Action {
     // Handled by the shell (QuickShell) once IPC exists.
     AppLauncher,
+    Dock,
     AppSwitcher,
     WindowSwitcher,
     QuickSettings,
@@ -90,6 +91,19 @@ pub enum Action {
     Scratchpad(String),
     /// Focus a window by its IPC id (switching workspace if needed).
     FocusWindow(u64),
+    /// Move a window (by IPC id) to workspace N (1-based), not following it.
+    MoveWindow(u64, u8),
+    /// Go to an activity by id (activities.rs), closing the picker.
+    Activity(String),
+    /// Make a new activity and go there.
+    NewActivity,
+    CloseActivityPicker,
+    /// Start renaming an activity from the picker (its pencil), by id.
+    StartActivityRename(String),
+    /// Delete an activity from the picker (its trash), by id.
+    DeleteActivity(String),
+    /// Put a window (by IPC id) on an activity, or on every one (None).
+    WindowActivity(u64, Option<String>),
     /// Focus an app's most recent window, or cycle if it already has focus.
     FocusApp(String),
     /// Delete a screenshot this compositor saved (requested by the shell).
@@ -130,6 +144,16 @@ pub enum Action {
     /// The snap layout picker: for the focused window (SUPER+Z), or the
     /// window under the pointer (true: a WhiteRose app's maximize button).
     SnapPicker(bool),
+    /// The overview (overview.rs): open or close it (SUPER+W), or just
+    /// open or close it (Some(true), Some(false)).
+    Overview(Option<bool>),
+    /// SUPER+SHIFT+A: the activity picker, or the next card in it.
+    ActivityPicker,
+    /// ALT+SPACE: the focused window's menu (window_menu.rs).
+    WindowMenu,
+    /// Close a window by IPC id (the window menu).
+    CloseWindowById(u64),
+    CloseWindowMenu,
     /// Show the next (or previous) tab of the focused group.
     NextTab,
     PreviousTab,
@@ -148,6 +172,7 @@ impl Action {
         matches!(
             self,
             Action::AppLauncher
+                | Action::Dock
                 | Action::QuickSettings
                 | Action::Lock
                 | Action::IdentifyOutputs
@@ -320,7 +345,7 @@ impl Range {
     }
 }
 
-/// A shortcut you added: runs `command`.
+/// A shortcut you added: runs `command` as a shell command line.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CustomShortcut {
     pub id: String,
@@ -328,6 +353,20 @@ pub struct CustomShortcut {
     pub command: String,
     #[serde(default)]
     pub keys: Vec<String>,
+}
+
+impl CustomShortcut {
+    fn action(&self) -> Action {
+        // Only user-authored shortcuts opt into shell syntax. Desktop
+        // entries and IPC argv keep their existing, literal launch path.
+        // Keep a simple command's scope/protection named after its app.
+        let program = self.command.split_whitespace().next().unwrap_or("sh").trim_matches(['\'', '"']);
+        Action::Launch {
+            app_id: crate::app_scope::id_for(program),
+            argv: vec!["/bin/sh".into(), "-c".into(), self.command.clone()],
+            cwd: None,
+        }
+    }
 }
 
 /// One built-in shortcut: a stable id (the settings key), what it's called
@@ -346,6 +385,7 @@ impl Def {
     fn action(&self, terminal: &str, n: u8) -> Action {
         match self.id {
             "launcher" => Action::AppLauncher,
+            "dock" => Action::Dock,
             "app-switcher" => Action::AppSwitcher,
             "window-switcher" => Action::WindowSwitcher,
             "quick-settings" => Action::QuickSettings,
@@ -363,6 +403,7 @@ impl Def {
             "switch-layout" => Action::NextLayout,
             "log-out" => Action::Quit,
             "close-window" => Action::CloseWindow,
+            "window-menu" => Action::WindowMenu,
             "fullscreen" => Action::ToggleFullscreen,
             "workspace" => Action::Workspace(n),
             "move-to-workspace" => Action::MoveToWorkspace(n),
@@ -386,6 +427,8 @@ impl Def {
             "make-master" => Action::MakeMaster,
             "toggle-group" => Action::ToggleGroup,
             "snap-picker" => Action::SnapPicker(false),
+            "overview" => Action::Overview(None),
+            "activities" => Action::ActivityPicker,
             "next-tab" => Action::NextTab,
             "previous-tab" => Action::PreviousTab,
             other => unreachable!("catalog id {other} has no action"),
@@ -393,63 +436,65 @@ impl Def {
     }
 }
 
+/// What a gesture bound to shortcut `id` runs: a built-in shortcut's
+/// action (one that isn't a range of keys, which needs a number or a
+/// direction) or one you added. None for anything else.
+pub fn action_by_id(id: &str, terminal: &str, custom: &[CustomShortcut]) -> Option<Action> {
+    if let Some(c) = custom.iter().find(|c| c.id == id) {
+        return Some(c.action());
+    }
+    CATALOG.iter().find(|d| d.id == id && d.range == Range::No).map(|d| d.action(terminal, 0))
+}
+
 const fn def(id: &'static str, name: &'static str, group: &'static str, defaults: &'static [&'static str]) -> Def {
     Def { id, name, group, defaults, range: Range::No }
 }
 
-/// Every built-in shortcut, in the order the settings page lists them.
+/// Every built-in action remains assignable. Only launcher, lock and
+/// hardware controls claim keys on a new installation. The daemon migrates
+/// older profiles to explicit overrides before serving their settings.
 pub const CATALOG: &[Def] = &[
     def("launcher", "App launcher", "Shell", &["SUPER"]),
-    def("app-switcher", "Application switcher", "Windows", &["ALT+TAB"]),
-    def("window-switcher", "Window switcher", "Windows", &["SUPER+TAB"]),
-    def("quick-settings", "Quick settings", "Shell", &["SUPER+S"]),
-    def("notifications", "Notifications", "Shell", &["SUPER+N"]),
-    def("clipboard", "Clipboard history", "Shell", &["SUPER+V"]),
-    def("note", "Note", "Shell", &["SUPER+SHIFT+N"]),
-    def("agenda", "Today's agenda", "Shell", &["SUPER+A"]),
-    def("music", "Now playing", "Shell", &["SUPER+SHIFT+M"]),
-    def("report", "Snapshot for a bug report", "Shell", &["SUPER+SHIFT+B"]),
-    def("shortcuts", "Keyboard shortcuts", "Shell", &["SUPER+K"]),
-    def("fullscreen", "Toggle fullscreen", "Windows", &["SUPER+F"]),
-    def("close-window", "Close window", "Windows", &["SUPER+Q"]),
-    def("window-layout", "Next window layout", "Windows", &["SUPER+T"]),
-    def("toggle-floating", "Float or tile window", "Windows", &["SUPER+SHIFT+SPACE"]),
-    Def { range: Range::Arrows, ..def("focus-direction", "Focus window ←→↑↓", "Windows", &["SUPER+ARROWS"]) },
+    def("dock", "Show dock", "Shell", &[]),
+    def("app-switcher", "Application switcher", "Windows", &[]),
+    def("window-switcher", "Window switcher", "Windows", &[]),
+    def("quick-settings", "Quick settings", "Shell", &[]),
+    def("notifications", "Notifications", "Shell", &[]),
+    def("clipboard", "Clipboard history", "Shell", &[]),
+    def("note", "Note", "Shell", &[]),
+    def("agenda", "Today's agenda", "Shell", &[]),
+    def("music", "Now playing", "Shell", &[]),
+    def("report", "Snapshot for a bug report", "Shell", &[]),
+    def("shortcuts", "Keyboard shortcuts", "Shell", &[]),
+    def("fullscreen", "Toggle fullscreen", "Windows", &[]),
+    def("close-window", "Close window", "Windows", &[]),
+    def("window-menu", "Window menu", "Windows", &[]),
+    def("window-layout", "Next window layout", "Windows", &[]),
+    def("toggle-floating", "Float or tile window", "Windows", &[]),
+    Def { range: Range::Arrows, ..def("focus-direction", "Focus window ←→↑↓", "Windows", &[]) },
+    Def { range: Range::Arrows, ..def("move-direction", "Move or snap window ←→↑↓", "Windows", &[]) },
+    Def { range: Range::Arrows, ..def("move-to-monitor", "Move window to the monitor ←→↑↓", "Windows", &[]) },
+    def("resize-mode", "Resize window (then arrows; Esc ends)", "Windows", &[]),
+    def("toggle-split", "Flip split (dwindle)", "Windows", &[]),
+    def("make-master", "Make master (master)", "Windows", &[]),
+    def("toggle-group", "Group or ungroup window", "Windows", &[]),
+    def("snap-picker", "Snap layouts", "Windows", &[]),
+    def("overview", "Overview", "Windows", &[]),
+    def("activities", "Switch activity", "Workspaces", &[]),
+    def("next-tab", "Next tab", "Windows", &[]),
+    def("previous-tab", "Previous tab", "Windows", &[]),
+    Def { range: Range::Digits, ..def("workspace", "Switch to workspace 1–9", "Workspaces", &[]) },
+    Def { range: Range::Digits, ..def("move-to-workspace", "Move window to workspace 1–9", "Workspaces", &[]) },
     Def {
         range: Range::Arrows,
-        ..def("move-direction", "Move or snap window ←→↑↓", "Windows", &["SUPER+SHIFT+ARROWS"])
+        ..def("move-to-workspace-step", "Move window to the previous / next workspace ←→↑↓", "Workspaces", &[])
     },
-    Def {
-        range: Range::Arrows,
-        ..def("move-to-monitor", "Move window to the monitor ←→↑↓", "Windows", &["SUPER+CTRL+ARROWS"])
-    },
-    def("resize-mode", "Resize window (then arrows; Esc ends)", "Windows", &["SUPER+R"]),
-    def("toggle-split", "Flip split (dwindle)", "Windows", &["SUPER+J"]),
-    def("make-master", "Make master (master)", "Windows", &["SUPER+M"]),
-    def("toggle-group", "Group or ungroup window", "Windows", &["SUPER+G"]),
-    def("snap-picker", "Snap layouts", "Windows", &["SUPER+Z"]),
-    def("next-tab", "Next tab", "Windows", &["SUPER+PERIOD"]),
-    def("previous-tab", "Previous tab", "Windows", &["SUPER+COMMA"]),
-    Def { range: Range::Digits, ..def("workspace", "Switch to workspace 1–9", "Workspaces", &["SUPER+1-9"]) },
-    Def {
-        range: Range::Digits,
-        ..def("move-to-workspace", "Move window to workspace 1–9", "Workspaces", &["SUPER+SHIFT+1-9"])
-    },
-    Def {
-        range: Range::Arrows,
-        ..def(
-            "move-to-workspace-step",
-            "Move window to the previous / next workspace ←→↑↓",
-            "Workspaces",
-            &["SUPER+ALT+ARROWS"],
-        )
-    },
-    def("screenshot-region", "Screenshot region", "Shell", &["SUPER+SHIFT+S"]),
-    def("screenshot-screen", "Screenshot screen", "Shell", &["PRTSC"]),
-    def("terminal", "Open terminal", "Shell", &["SUPER+RETURN"]),
+    def("screenshot-region", "Screenshot region", "Shell", &[]),
+    def("screenshot-screen", "Screenshot screen", "Shell", &[]),
+    def("terminal", "Open terminal", "Shell", &[]),
     def("lock", "Lock screen", "Shell", &["SUPER+L"]),
-    def("switch-layout", "Next keyboard layout", "Shell", &["SUPER+SPACE"]),
-    def("log-out", "Log out", "Shell", &["CTRL+ALT+BACKSPACE"]),
+    def("switch-layout", "Next keyboard layout", "Shell", &[]),
+    def("log-out", "Log out", "Shell", &[]),
     def("volume-up", "Volume up", "Media", &["XF86AudioRaiseVolume"]),
     def("volume-down", "Volume down", "Media", &["XF86AudioLowerVolume"]),
     def("volume-mute", "Mute", "Media", &["XF86AudioMute"]),
@@ -515,7 +560,7 @@ impl Bindings {
         for c in custom {
             for k in &c.keys {
                 match expand(k) {
-                    Ok(list) if list.len() == 1 => entries.push((list[0], Action::Spawn(c.command.clone()))),
+                    Ok(list) if list.len() == 1 => entries.push((list[0], c.action())),
                     Ok(_) => errors.push(format!("{}: {k:?} can't use 1-9", c.id)),
                     Err(e) => errors.push(format!("{}: {k:?}: {e}", c.id)),
                 }
@@ -613,6 +658,13 @@ mod tests {
     const SUPER_CTRL: Mods = Mods { logo: true, alt: false, ctrl: true, shift: false };
     const ALT: Mods = Mods { logo: false, alt: true, ctrl: false, shift: false };
 
+    // Feature tests opt into the old keys explicitly, just as a migrated
+    // profile does. New-install policy is tested separately below.
+    fn configured(terminal: &str) -> Bindings {
+        let keys = serde_json::from_str(include_str!("../../daemon/internal/store/legacy-shortcuts.json")).unwrap();
+        Bindings::build(terminal, &keys, &[]).0
+    }
+
     #[test]
     fn parses_combos() {
         let c = parse_combo("SUPER+SHIFT+S").unwrap();
@@ -656,14 +708,14 @@ mod tests {
 
     #[test]
     fn lookup_matches_case_insensitively() {
-        let b = Bindings::defaults("foot");
+        let b = configured("foot");
         assert_eq!(b.lookup(SUPER_SHIFT, sym(keysyms::KEY_S)), Some(&Action::ScreenshotRegion));
         assert_eq!(b.lookup(SUPER_SHIFT, sym(keysyms::KEY_s)), Some(&Action::ScreenshotRegion));
     }
 
     #[test]
-    fn default_table_matches_the_design() {
-        let b = Bindings::defaults("foot");
+    fn migrated_table_retains_the_old_keys() {
+        let b = configured("foot");
         let cases = [
             (Mods::NONE, keysyms::KEY_Print, Action::ScreenshotScreen),
             (SUPER_SHIFT, keysyms::KEY_s, Action::ScreenshotRegion),
@@ -709,7 +761,7 @@ mod tests {
 
     #[test]
     fn nested_remap_moves_super_to_ctrl_alt_without_conflicts() {
-        let b = Bindings::defaults("foot").remap_logo(Mods { ctrl: true, alt: true, ..Mods::NONE });
+        let b = configured("foot").remap_logo(Mods { ctrl: true, alt: true, ..Mods::NONE });
         assert_eq!(b.conflicts(), vec![], "remapped table has clashes");
         let ctrl_alt_shift = Mods { ctrl: true, alt: true, shift: true, logo: false };
         assert_eq!(b.lookup(ctrl_alt_shift, sym(keysyms::KEY_s)), Some(&Action::ScreenshotRegion));
@@ -746,7 +798,35 @@ mod tests {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         assert_eq!(b.lookup(ctrl, sym(keysyms::KEY_7)), Some(&Action::Workspace(7)));
         assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_7)), None);
-        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_e)), Some(&Action::Spawn("nautilus".into())));
+        assert_eq!(
+            b.lookup(SUPER, sym(keysyms::KEY_e)),
+            Some(&Action::Launch {
+                app_id: "nautilus".into(),
+                argv: vec!["/bin/sh".into(), "-c".into(), "nautilus".into()],
+                cwd: None
+            })
+        );
+    }
+
+    #[test]
+    fn custom_commands_keep_shell_syntax_and_gestures_use_the_same_action() {
+        let command = r#"/usr/bin/foot --title "Work terminal" && printf '%s\n' "$HOME" > "$HOME/shortcut log""#;
+        let custom = [CustomShortcut {
+            id: "custom-work".into(),
+            name: "Work".into(),
+            command: command.into(),
+            keys: vec!["SUPER+E".into()],
+        }];
+        let wanted = Action::Launch {
+            app_id: "foot".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), command.into()],
+            cwd: None,
+        };
+        let (bindings, errors) = Bindings::build("foot", &Default::default(), &custom);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(bindings.lookup(SUPER, sym(keysyms::KEY_e)), Some(&wanted));
+        assert_eq!(action_by_id("custom-work", "foot", &custom), Some(wanted));
+        assert!(crate::app_scope::is_protected("foot", &[], "foot"), "a custom terminal keeps its launch protection");
     }
 
     #[test]
@@ -756,7 +836,7 @@ mod tests {
         o.insert("workspace".to_string(), vec!["SUPER+W".to_string()]);
         let (b, errors) = Bindings::build("foot", &o, &[]);
         assert_eq!(errors.len(), 3, "{errors:?}");
-        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_s)), Some(&Action::QuickSettings), "the rest still work");
+        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_l)), Some(&Action::Lock), "the rest still work");
     }
 
     #[test]
@@ -767,7 +847,7 @@ mod tests {
             b.lookup(Mods::NONE, sym(keysyms::KEY_XF86MonBrightnessDown)),
             Some(&Action::Media("brightness_down"))
         );
-        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_space)), Some(&Action::NextLayout));
+        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_space)), None, "layout switching is opt-in");
         assert!(Action::Media("volume_up").is_shell());
     }
 
@@ -796,7 +876,7 @@ mod tests {
             {"id": "term", "command": "foot", "keys": ["SUPER+GRAVE"]},
             {"id": "notes", "command": "notes", "keys": ["SUPER+F", "SUPER+NOPE", "SUPER+1-9"]}
         ]));
-        let mut b = Bindings::defaults("foot");
+        let mut b = configured("foot");
         let errors = b.add_scratchpads(&pads);
         assert_eq!(errors.len(), 2, "{errors:?}");
         let grave = parse_combo("SUPER+GRAVE").unwrap();
@@ -825,8 +905,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_tiling_keys() {
-        let b = Bindings::defaults("true");
+    fn explicitly_configured_tiling_keys() {
+        let b = configured("true");
         let key = |m, k| b.lookup(m, sym(k)).cloned();
         assert_eq!(key(SUPER, keysyms::KEY_t), Some(Action::NextWindowLayout(None)));
         assert_eq!(key(SUPER_SHIFT, keysyms::KEY_space), Some(Action::ToggleFloating));
@@ -847,5 +927,28 @@ mod tests {
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_y)), None);
         assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_Left)), None);
+    }
+
+    #[test]
+    fn fresh_defaults_only_claim_launcher_lock_and_hardware_controls() {
+        let b = Bindings::defaults("foot");
+        assert_eq!(b.len(), 11);
+        assert_eq!(b.logo_tap(), Some(&Action::AppLauncher));
+        assert_eq!(b.lookup(SUPER, sym(keysyms::KEY_l)), Some(&Action::Lock));
+        for d in CATALOG {
+            if d.id != "launcher" && d.id != "lock" && d.group != "Media" {
+                assert!(d.defaults.is_empty(), "{} must start unassigned", d.id);
+            }
+        }
+        for (mods, key) in [
+            (ALT, keysyms::KEY_Tab),
+            (SUPER, keysyms::KEY_Return),
+            (SUPER, keysyms::KEY_q),
+            (SUPER, keysyms::KEY_Left),
+            (SUPER, keysyms::KEY_1),
+            (Mods::NONE, keysyms::KEY_Print),
+        ] {
+            assert_eq!(b.lookup(mods, sym(key)), None);
+        }
     }
 }

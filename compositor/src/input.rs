@@ -11,11 +11,7 @@ use smithay::{
     desktop::Window,
     input::{
         keyboard::FilterResult,
-        pointer::{
-            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
-            GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
-            GestureSwipeUpdateEvent, GrabStartData, MotionEvent,
-        },
+        pointer::{AxisFrame, ButtonEvent, GestureHoldEndEvent, GrabStartData, MotionEvent},
     },
     utils::{Logical, Point, Serial, SERIAL_COUNTER},
 };
@@ -52,6 +48,19 @@ impl WhiteRose {
                 let source = event.source();
                 let amount =
                     |axis| event.amount(axis).unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.);
+                // The niri-style overview scrolls along its workspaces.
+                let at = self.seat.get_pointer().expect("seat has a pointer").current_location();
+                if self.overview_active() && !self.is_locked() && self.top_layer_at(at).is_none() {
+                    let finger = source == AxisSource::Finger;
+                    if finger
+                        && event.amount(Axis::Vertical) == Some(0.0)
+                        && event.amount(Axis::Horizontal) == Some(0.0)
+                    {
+                        self.overview_scroll_stop();
+                    } else if self.overview_scroll(amount(Axis::Vertical) + amount(Axis::Horizontal), finger) {
+                        return;
+                    }
+                }
                 let mut frame = AxisFrame::new(event.time_msec()).source(source);
                 for axis in [Axis::Horizontal, Axis::Vertical] {
                     let v = amount(axis);
@@ -69,66 +78,17 @@ impl WhiteRose {
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }
-            // Touchpad gestures go to the app under the pointer, as they
-            // come (a browser's pinch to zoom, two-finger swipe back).
-            InputEvent::GestureSwipeBegin { event, .. } => {
-                self.activity();
-                let e = GestureSwipeBeginEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
-                    fingers: event.fingers(),
-                };
-                self.with_pointer(|p, s| p.gesture_swipe_begin(s, &e));
-            }
-            InputEvent::GestureSwipeUpdate { event, .. } => {
-                self.activity();
-                let e = GestureSwipeUpdateEvent { time: event.time_msec(), delta: event.delta() };
-                self.with_pointer(|p, s| p.gesture_swipe_update(s, &e));
-            }
-            InputEvent::GestureSwipeEnd { event, .. } => {
-                let e = GestureSwipeEndEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
-                    cancelled: event.cancelled(),
-                };
-                self.with_pointer(|p, s| p.gesture_swipe_end(s, &e));
-            }
-            InputEvent::GesturePinchBegin { event, .. } => {
-                self.activity();
-                let e = GesturePinchBeginEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
-                    fingers: event.fingers(),
-                };
-                self.with_pointer(|p, s| p.gesture_pinch_begin(s, &e));
-            }
+            // Touchpad gestures: the desktop's if bound, else the app's
+            // under the pointer (gestures.rs).
+            InputEvent::GestureSwipeBegin { event, .. } => self.swipe_begin(event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeUpdate { event, .. } => self.swipe_update(event.time_msec(), event.delta()),
+            InputEvent::GestureSwipeEnd { event, .. } => self.swipe_end(event.time_msec(), event.cancelled()),
+            InputEvent::GesturePinchBegin { event, .. } => self.pinch_begin(event.fingers(), event.time_msec()),
             InputEvent::GesturePinchUpdate { event, .. } => {
-                self.activity();
-                let e = GesturePinchUpdateEvent {
-                    time: event.time_msec(),
-                    delta: event.delta(),
-                    scale: event.scale(),
-                    rotation: event.rotation(),
-                };
-                self.with_pointer(|p, s| p.gesture_pinch_update(s, &e));
+                self.pinch_update(event.time_msec(), event.delta(), event.scale(), event.rotation())
             }
-            InputEvent::GesturePinchEnd { event, .. } => {
-                let e = GesturePinchEndEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
-                    cancelled: event.cancelled(),
-                };
-                self.with_pointer(|p, s| p.gesture_pinch_end(s, &e));
-            }
-            InputEvent::GestureHoldBegin { event, .. } => {
-                self.activity();
-                let e = GestureHoldBeginEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: event.time_msec(),
-                    fingers: event.fingers(),
-                };
-                self.with_pointer(|p, s| p.gesture_hold_begin(s, &e));
-            }
+            InputEvent::GesturePinchEnd { event, .. } => self.pinch_end(event.time_msec(), event.cancelled()),
+            InputEvent::GestureHoldBegin { event, .. } => self.hold_begin(event.fingers(), event.time_msec()),
             InputEvent::GestureHoldEnd { event, .. } => {
                 let e = GestureHoldEndEvent {
                     serial: SERIAL_COUNTER.next_serial(),
@@ -142,7 +102,7 @@ impl WhiteRose {
     }
 
     /// Runs `f` with the seat's pointer.
-    fn with_pointer(&mut self, f: impl FnOnce(&smithay::input::pointer::PointerHandle<Self>, &mut Self)) {
+    pub(crate) fn with_pointer(&mut self, f: impl FnOnce(&smithay::input::pointer::PointerHandle<Self>, &mut Self)) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         f(&pointer, self);
     }
@@ -168,6 +128,20 @@ impl WhiteRose {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let from = pointer.current_location();
+        // The overview takes the pointer, except over the shell's layers
+        // (the bar, its search).
+        if self.overview_active()
+            && !self.is_locked()
+            && (self.overview.dragging.is_some() || self.top_layer_at(pos).is_none())
+        {
+            pointer.motion(self, None, &MotionEvent { location: pos, serial, time });
+            pointer.frame(self);
+            self.overview_pointer(pos);
+            if self.draws_cursor {
+                self.schedule_redraw();
+            }
+            return;
+        }
         let under = self.surface_under(pos);
         let over_nothing = under.is_none();
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
@@ -220,6 +194,19 @@ impl WhiteRose {
             self.shake.reset();
         }
 
+        let at = pointer.current_location();
+        if self.overview_active()
+            && !self.is_locked()
+            && (self.overview.pressed.is_some() || self.top_layer_at(at).is_none() || pointer.is_grabbed())
+        {
+            const BTN_LEFT: u32 = 0x110;
+            if button == BTN_LEFT {
+                self.overview_button(button_state == ButtonState::Pressed);
+            }
+            pointer.button(self, &ButtonEvent { button, state: button_state, serial, time });
+            pointer.frame(self);
+            return;
+        }
         if button_state == ButtonState::Pressed && self.is_locked() {
             self.focus_lock_surface();
         } else if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
@@ -305,6 +292,7 @@ impl WhiteRose {
         self.activity();
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let mut tap_action = None;
 
         let action =
             keyboard.input::<Option<Action>, _>(self, keycode, key_state, serial, time, |state, mods, handle| {
@@ -329,6 +317,10 @@ impl WhiteRose {
                     return FilterResult::Forward;
                 }
                 // While a switcher is open it owns the keyboard.
+                if state.activities.picker.is_some() {
+                    let text = handle.modified_sym().key_char();
+                    return state.activity_picker_key(sym, text, pressed, Mods::from(mods), keycode);
+                }
                 if state.switcher.is_some() {
                     return state.switcher_key(sym, pressed, Mods::from(mods), keycode);
                 }
@@ -353,16 +345,54 @@ impl WhiteRose {
                 }
 
                 // SUPER on its own opens the launcher, on release, and only if no
-                // other key was pressed while it was held.
+                // other key was pressed while it was held (or the overview, if
+                // `overview.superTap` says so).
                 if is_logo_key(sym) {
                     if pressed {
-                        state.logo_tap_pending = true;
+                        state.logo_tap_pending = !mods.ctrl && !mods.alt && !mods.shift;
                     } else if std::mem::take(&mut state.logo_tap_pending) {
-                        if let Some(action) = state.bindings.logo_tap().cloned() {
-                            return FilterResult::Intercept(Some(action));
+                        if state.overview_active() {
+                            // The visible overview owns search. Never open a
+                            // second launcher above it, or toggle it closed.
+                            tap_action = Some(Action::AppLauncher);
+                        } else if state.overview_super_tap && state.overview_style != "off" {
+                            tap_action = Some(Action::Overview(None));
+                        } else {
+                            tap_action = state.bindings.logo_tap().cloned();
                         }
                     }
+                    // The press reached the client: its release and cleared
+                    // modifiers must reach it too, BEFORE the launcher takes
+                    // focus. Intercepting the release leaves SUPER stuck in
+                    // clients (and in Smithay's forwarded pressed-key set).
                     return FilterResult::Forward;
+                }
+
+                // Esc closes the overview.
+                if pressed && state.overview_active() && sym.raw() == smithay::input::keyboard::keysyms::KEY_Escape {
+                    state.swallowed.push(keycode);
+                    return FilterResult::Intercept(Some(Action::Overview(Some(false))));
+                }
+                // The niri-style overview: the arrows move along the
+                // workspaces, Enter goes to the one in the middle.
+                if pressed
+                    && state.overview_active()
+                    && state.overview_style == "niri"
+                    && !state.overview.search_requested
+                {
+                    use smithay::input::keyboard::keysyms as k;
+                    let step = |dir| state.overview_step_target(dir).map(|ws| Action::Workspace(ws as u8 + 1));
+                    // (Past either end: nothing, but not the app's either.)
+                    let action = match sym.raw() {
+                        k::KEY_Left | k::KEY_Up => Some(step(-1)),
+                        k::KEY_Right | k::KEY_Down => Some(step(1)),
+                        k::KEY_Return | k::KEY_KP_Enter => Some(Some(Action::Overview(Some(false)))),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        state.swallowed.push(keycode);
+                        return FilterResult::Intercept(action);
+                    }
                 }
 
                 if pressed {
@@ -380,7 +410,7 @@ impl WhiteRose {
                 FilterResult::Forward
             });
 
-        if let Some(Some(action)) = action {
+        if let Some(action) = action.flatten().or(tap_action) {
             tracing::debug!(?action, "shortcut");
             self.run_action(action);
         }
@@ -423,6 +453,76 @@ impl WhiteRose {
 
     /// Keys while ALT+TAB / SUPER+TAB is open. Releasing the modifiers
     /// that opened it focuses the selection.
+    /// A key while the activity picker is open: letting go of SUPER (if
+    /// it was held to open it) or Enter goes there; SUPER+SHIFT+A, Tab or
+    /// the arrows move; Esc closes it. Nothing reaches the app.
+    fn activity_picker_key(
+        &mut self,
+        sym: smithay::input::keyboard::Keysym,
+        text: Option<char>,
+        pressed: bool,
+        mods: Mods,
+        keycode: smithay::input::keyboard::Keycode,
+    ) -> smithay::input::keyboard::FilterResult<Option<Action>> {
+        use smithay::input::keyboard::{keysyms as k, FilterResult};
+        let Some((_, held)) = self.activities.picker else { return FilterResult::Forward };
+        // Renaming an activity: the name field takes every key. Letting go of
+        // SUPER doesn't switch while it's open, and no key reaches the app.
+        if self.activities.rename.is_some() {
+            if !pressed {
+                if let Some(i) = self.swallowed.iter().position(|c| *c == keycode) {
+                    self.swallowed.swap_remove(i);
+                }
+                return FilterResult::Forward;
+            }
+            match sym.raw() {
+                k::KEY_Escape => self.cancel_activity_rename(),
+                k::KEY_Return | k::KEY_KP_Enter => self.commit_activity_rename(),
+                k::KEY_BackSpace => self.activity_rename_backspace(),
+                _ => {
+                    if let Some(c) = text {
+                        self.activity_rename_char(c);
+                    }
+                }
+            }
+            self.swallowed.push(keycode);
+            return FilterResult::Intercept(None);
+        }
+        if !pressed {
+            if let Some(i) = self.swallowed.iter().position(|c| *c == keycode) {
+                self.swallowed.swap_remove(i);
+            }
+            if held && !mods.logo {
+                self.commit_activity_picker();
+            }
+            return FilterResult::Forward;
+        }
+        if is_logo_key(sym)
+            || matches!(
+                sym.raw(),
+                k::KEY_Shift_L | k::KEY_Shift_R | k::KEY_Alt_L | k::KEY_Alt_R | k::KEY_Control_L | k::KEY_Control_R
+            )
+        {
+            return FilterResult::Forward;
+        }
+        match sym.raw() {
+            k::KEY_Tab | k::KEY_ISO_Left_Tab if mods.shift && !mods.logo => self.activity_picker_step(-1),
+            k::KEY_Tab | k::KEY_ISO_Left_Tab | k::KEY_Right | k::KEY_Down | k::KEY_a | k::KEY_A => {
+                self.activity_picker_step(1)
+            }
+            k::KEY_Left | k::KEY_Up => self.activity_picker_step(-1),
+            k::KEY_Escape => {
+                self.activities.picker = None;
+                self.activities_sync();
+            }
+            k::KEY_Return | k::KEY_KP_Enter => self.commit_activity_picker(),
+            _ => {}
+        }
+        self.logo_tap_pending = false;
+        self.swallowed.push(keycode);
+        FilterResult::Intercept(None)
+    }
+
     fn switcher_key(
         &mut self,
         sym: smithay::input::keyboard::Keysym,

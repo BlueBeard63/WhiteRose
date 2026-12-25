@@ -436,6 +436,17 @@ pub fn mount(device: &str) -> Result<String, String> {
     if !device.starts_with("/dev/") {
         return Err("not a drive".into());
     }
+    // Session auto-mount and an explicit sidebar click can race. Opening
+    // an already mounted drive is success, not an error or a second mount.
+    let mounted = || {
+        lsblk()
+            .into_iter()
+            .find(|d| d.path == device)
+            .and_then(|d| d.mountpoint)
+    };
+    if let Some(path) = mounted() {
+        return Ok(path);
+    }
     let out = std::process::Command::new("udisksctl")
         .args(["mount", "-b", device])
         .stdin(std::process::Stdio::null())
@@ -443,6 +454,9 @@ pub fn mount(device: &str) -> Result<String, String> {
         .map_err(|_| "udisksctl isn't installed".to_string())?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
+        if let Some(path) = mounted() {
+            return Ok(path);
+        }
         return Err(friendly_udisks(&String::from_utf8_lossy(&out.stderr)));
     }
     // "Mounted /dev/sdb1 at /media/me/USB"

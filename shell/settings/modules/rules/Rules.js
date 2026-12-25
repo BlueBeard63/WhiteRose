@@ -100,7 +100,7 @@ function position(r) {
     return r?.position === "centre" || r?.position === "center" ? "centre" : isPair(r?.position) ? "at" : "";
 }
 function opens(r) {
-    return r?.fullscreen ? "fullscreen" : r?.maximized ? "maximized" : "";
+    return r?.startup || (r?.fullscreen ? "fullscreen" : r?.maximized ? "maximized" : "");
 }
 
 // 0.85 → "85%".
@@ -109,11 +109,14 @@ function percent(f) {
 }
 
 // One line saying what a rule does, after its number (1-based `n`).
-// `monitorName`: a monitor id to the name shown.
-function summary(r, n, monitorName) {
+// `monitorName`: a monitor id to the name shown; `activityName`: an
+// activity's id to its name.
+function summary(r, n, monitorName, activityName) {
     if (!r?.app && !r?.title) return n + " · Not saved: it needs an app id or a title";
     const does = [];
     if (r.workspace) does.push("Workspace " + r.workspace);
+    if (r.activity === "every") does.push("Every activity");
+    else if (r.activity) does.push((activityName ? activityName(r.activity) : "") || "Activity " + r.activity);
     if (r.monitor) does.push("On " + (monitorName ? monitorName(r.monitor) : r.monitor));
     const t = tiling(r);
     if (t) does.push(t === "float" ? "Floats" : "Tiles");
@@ -123,9 +126,11 @@ function summary(r, n, monitorName) {
     if (p === "at") does.push("At " + r.position[0] + ", " + r.position[1]);
     if (r.zone) does.push("Zone " + r.zone);
     const o = opens(r);
-    if (o) does.push(o === "fullscreen" ? "Full screen" : "Maximised");
+    if (o) does.push(({ fullscreen: "Full screen", maximized: "Maximised", normal: "Opens normally", app: "As it asks" })[o]);
     if (isPair(r.opacity)) does.push("Opacity " + percent(r.opacity[0]) + " / " + percent(r.opacity[1]));
     if (r.onTop) does.push("On top");
+    if (r.gesturesToApp === true) does.push("Gestures to app");
+    if (r.gesturesToApp === false) does.push("Desktop gestures");
     if (does.length === 0) does.push("Does nothing yet");
     return [String(n)].concat(r.app && r.title ? ["Title " + r.title] : [], does).join(" · ");
 }

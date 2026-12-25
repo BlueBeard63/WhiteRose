@@ -47,6 +47,11 @@ use crate::{
 const VERSION: u32 = 2;
 /// At most ~15 preview frames per second per window.
 pub const MIN_INTERVAL: Duration = Duration::from_millis(66);
+/// Preview requests must not become an unbounded queue of live client buffers.
+pub const MAX_PENDING: usize = 64;
+pub const MAX_PENDING_PER_WINDOW: usize = 4;
+/// A preview is optional; never allocate a huge offscreen texture/readback for it.
+const MAX_CAPTURE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct FrameData {
     window: u64,
@@ -74,6 +79,24 @@ struct ExportTracking {
     /// The window committed new content since its last copy.
     dirty: Cell<bool>,
     last_copy: Cell<Option<Instant>>,
+    /// Hidden clients should render at the preview rate, not the monitor rate.
+    callbacks: PreviewClock,
+}
+
+#[derive(Default)]
+struct PreviewClock(Cell<Option<Instant>>);
+
+impl PreviewClock {
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.0
+            .get()
+            .and_then(|last| MIN_INTERVAL.checked_sub(now.saturating_duration_since(last)))
+            .filter(|d| !d.is_zero())
+    }
+
+    fn sent(&self, now: Instant) {
+        self.0.set(Some(now));
+    }
 }
 
 fn tracking(w: &Window) -> &ExportTracking {
@@ -98,16 +121,23 @@ pub fn validate(
     format: wl_shm::Format,
     size: Size<i32, Physical>,
 ) -> Result<(), String> {
+    if !capture_fits(size) {
+        return Err("invalid or oversized preview".into());
+    }
     if !matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888) {
         return Err(format!("unsupported format {format:?}"));
     }
     if (width, height) != (size.w, size.h) {
         return Err(format!("buffer is {width}x{height}, frame is {}x{}", size.w, size.h));
     }
-    if stride < width * 4 {
+    if stride < width.saturating_mul(4) {
         return Err(format!("stride {stride} is too small for width {width}"));
     }
     Ok(())
+}
+
+fn capture_fits(size: Size<i32, Physical>) -> bool {
+    size.w > 0 && size.h > 0 && size.w as u64 * size.h as u64 <= MAX_CAPTURE_BYTES / 4
 }
 
 /// Copies tightly packed rows into a buffer with its own stride.
@@ -119,8 +149,8 @@ pub fn copy_rows(src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usiz
 }
 
 impl WhiteRose {
-    fn output_scale(&self) -> f64 {
-        self.space.outputs().next().map(|o| o.current_scale().fractional_scale()).unwrap_or(1.0)
+    fn export_scale(&self, w: &Window) -> f64 {
+        self.output_of(w).map(|o| o.current_scale().fractional_scale()).unwrap_or(1.0)
     }
 
     fn start_frame(
@@ -129,14 +159,18 @@ impl WhiteRose {
         frame: New<HyprlandToplevelExportFrameV1>,
         window: u64,
     ) {
-        let scale = self.output_scale();
-        let size = self.workspaces.mru().iter().find(|w| self.window_id(w) == window).map(|w| capture_size(w, scale));
+        let size = self
+            .workspaces
+            .mru()
+            .iter()
+            .find(|w| self.window_id(w) == window)
+            .map(|w| capture_size(w, self.export_scale(w)));
         let frame =
             data_init.init(frame, FrameData { window, size: size.unwrap_or_default(), used: AtomicBool::new(false) });
         match size {
             // No window pixels leave the compositor while the screen is locked.
             _ if self.is_locked() => frame.failed(),
-            Some(s) if s.w > 0 && s.h > 0 => {
+            Some(s) if capture_fits(s) => {
                 frame.buffer(wl_shm::Format::Argb8888, s.w as u32, s.h as u32, s.w as u32 * 4);
                 if frame.version() >= 2 {
                     frame.buffer_done();
@@ -167,6 +201,20 @@ impl WhiteRose {
             .collect()
     }
 
+    /// Only for windows hidden from the desktop, not visible apps or the
+    /// overview. Pace both client rendering and GPU readback to the same rate.
+    pub fn send_preview_frame(&mut self, w: &Window, output: &Output, elapsed: Duration) {
+        let now = Instant::now();
+        let clock = &tracking(w).callbacks;
+        if let Some(wait) = clock.remaining(now) {
+            // A client waiting for this callback may produce no further commits.
+            self.arm_export_timer(wait);
+            return;
+        }
+        clock.sent(now);
+        w.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+    }
+
     fn arm_export_timer(&mut self, after: Duration) {
         if self.export_timer_armed {
             return;
@@ -192,6 +240,9 @@ struct Capture {
 /// Renders one window into Argb8888 pixels.
 fn render_window(renderer: &mut GlesRenderer, w: &Window, scale: f64) -> Result<Capture, String> {
     let size = capture_size(w, scale);
+    if !capture_fits(size) {
+        return Err("invalid or oversized preview".into());
+    }
     let buffer_size: Size<i32, BufferCoord> = (size.w, size.h).into();
     let mut texture: GlesTexture =
         Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Argb8888, buffer_size).map_err(|e| e.to_string())?;
@@ -222,7 +273,6 @@ pub fn process(renderer: &mut GlesRenderer, _output: &Output, state: &mut WhiteR
         state.pending_exports.drain(..).for_each(PendingCopy::fail);
         return;
     }
-    let scale = state.output_scale();
     let now = Instant::now();
     let mut wait: Option<Duration> = None;
     let pending = std::mem::take(&mut state.pending_exports);
@@ -244,7 +294,7 @@ pub fn process(renderer: &mut GlesRenderer, _output: &Output, state: &mut WhiteR
                 continue;
             }
         }
-        match render_window(renderer, &w, scale) {
+        match render_window(renderer, &w, state.export_scale(&w)) {
             Ok(Capture { pixels, size, bottom_up }) => {
                 let written = with_buffer_contents_mut(&p.buffer, |ptr, len, data| {
                     validate(data.width, data.height, data.stride, data.format, size)?;
@@ -359,6 +409,13 @@ impl Dispatch<HyprlandToplevelExportFrameV1, FrameData> for WhiteRose {
                         return;
                     }
                 }
+                if state.pending_exports.len() >= MAX_PENDING
+                    || state.pending_exports.iter().filter(|p| p.window == data.window).count()
+                        >= MAX_PENDING_PER_WINDOW
+                {
+                    frame.failed();
+                    return;
+                }
                 state.pending_exports.push(PendingCopy {
                     frame: frame.clone(),
                     buffer,
@@ -393,6 +450,31 @@ mod tests {
         assert!(validate(401, 300, 1604, wl_shm::Format::Argb8888, size).is_err(), "wrong size");
         assert!(validate(400, 300, 1599, wl_shm::Format::Argb8888, size).is_err(), "stride too small");
         assert!(validate(400, 300, 1600, wl_shm::Format::Rgb565, size).is_err(), "wrong format");
+        assert!(!capture_fits((0, 300).into()));
+        assert!(validate(-1, 300, 1600, wl_shm::Format::Argb8888, size).is_err());
+        assert!(capture_fits((3840, 2160).into()), "a 4K preview fits");
+        assert!(!capture_fits((16384, 16384).into()), "a 1 GiB readback must be refused");
+        assert!(!capture_fits((i32::MAX, i32::MAX).into()), "size checking must not overflow");
+    }
+
+    #[test]
+    fn hidden_preview_callbacks_are_bounded_even_at_high_refresh_and_across_outputs() {
+        let clock = PreviewClock::default();
+        let start = Instant::now();
+        let mut callbacks = 0;
+        for ms in 0..1000 {
+            let now = start + Duration::from_millis(ms);
+            // Two fast monitors must still share one clock for this window.
+            for _ in 0..2 {
+                if clock.remaining(now).is_none() {
+                    clock.sent(now);
+                    callbacks += 1;
+                }
+            }
+        }
+        assert_eq!(callbacks, 16);
+        assert!(clock.remaining(start + Duration::from_secs(1)).is_some());
+        assert!(clock.remaining(start + Duration::from_secs(2)).is_none(), "no catch-up burst after idle");
     }
 
     #[test]

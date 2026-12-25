@@ -31,7 +31,7 @@ use crate::{
     layout::{self, Axis, Dir, Drop, Layout, Rect, Side, Tiling, TAB_STRIP},
     outputs,
     state::WhiteRose,
-    tab_strip::{Anim, Leaving, Strip, StripImages, ANIM},
+    tab_strip::{along, Anim, Leaving, Strip, StripImages, ANIM},
 };
 
 /// The states that tell a client it's tiled: it drops its shadows and
@@ -42,6 +42,7 @@ pub(crate) const TILED: [ToplevelState; 4] =
 /// The tiles of one workspace on one output.
 #[derive(Debug)]
 pub struct TileSet {
+    /// Stable workspace slot, not its position in the pager.
     pub workspace: usize,
     pub output: Output,
     pub tiling: Tiling<Window>,
@@ -115,15 +116,19 @@ impl WhiteRose {
     pub fn window_committed(&mut self, w: &Window) {
         if w.user_data().get::<Committed>().is_none() {
             w.user_data().insert_if_missing(|| Committed);
-            if self.claim_scratchpad(w) {
+            if self.claim_scratchpad(w) || self.prepare_dialog(w) {
+                Self::finish_startup_requests(w, false);
                 self.apply_look(w);
             } else {
                 self.apply_rules(w);
             }
             self.retile();
+            w.configure();
         } else {
             self.place_by_rule(w);
         }
+        Self::note_first_buffer(w);
+        self.place_dialog(w);
     }
 
     /// Whether a window can be tiled: not a dialog (it has a parent), not
@@ -133,7 +138,11 @@ impl WhiteRose {
         if w.toplevel().is_none() && !crate::win::is_x11(w) {
             return false;
         }
-        if w.user_data().get::<Committed>().is_none() || w.is_child() || self.tiling.floating.contains(w) {
+        if w.user_data().get::<Committed>().is_none()
+            || w.is_child()
+            || Self::is_dialog(w)
+            || self.tiling.floating.contains(w)
+        {
             return false;
         }
         !Self::fixed_size(w)
@@ -148,7 +157,8 @@ impl WhiteRose {
     /// The layout of workspace `ws` (0-based) on `output`.
     pub fn layout_of(&self, ws: usize, output: &Output) -> Layout {
         let id = outputs::info(output).id;
-        self.tiling.settings.layout_for(ws, Some(id.as_str()).filter(|i| !i.is_empty()))
+        let slot = self.workspaces.slot(ws).unwrap_or(ws);
+        self.tiling.settings.layout_for(slot, Some(id.as_str()).filter(|i| !i.is_empty()))
     }
 
     /// The tiles `w` is in, if it's tiled.
@@ -168,17 +178,28 @@ impl WhiteRose {
     /// the windows on screen, and places them.
     pub fn retile(&mut self) {
         let ws = self.workspaces.active();
+        let slot = self.workspaces.active_slot();
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         // An output that's gone takes its trees with it; its windows join
         // the trees of the outputs they're on now.
         self.tiling.sets.retain(|s| outputs.contains(&s.output));
+        // A drag from another workspace can move a window whose old
+        // workspace isn't visible to reconcile its tree any more.
+        for set in &mut self.tiling.sets {
+            let members = self.workspaces.windows_in_slot(set.workspace);
+            for w in set.tiling.windows() {
+                if !members.contains(&w) {
+                    set.tiling.remove(&w);
+                }
+            }
+        }
 
         let mut tiled: Vec<Window> = Vec::new();
         let mut strips: Vec<Strip> = Vec::new();
         let mut placed: Vec<(Window, Rectangle<i32, Logical>)> = Vec::new();
         for o in &outputs {
             let layout = self.layout_of(ws, o);
-            let set = self.tiling.sets.iter().position(|s| s.workspace == ws && s.output == *o);
+            let set = self.tiling.sets.iter().position(|s| s.workspace == slot && s.output == *o);
             if layout == Layout::Floating {
                 if let Some(i) = set {
                     self.tiling.sets.remove(i);
@@ -193,7 +214,7 @@ impl WhiteRose {
                 .iter()
                 .filter(|w| self.space.element_location(w).is_some() && self.tileable(w))
                 .filter(|w| match self.tile_set_of(w) {
-                    Some(s) => s.workspace == ws && s.output == *o,
+                    Some(s) => s.workspace == slot && s.output == *o,
                     None => self.output_of(w).as_ref() == Some(o),
                 })
                 .cloned()
@@ -208,7 +229,7 @@ impl WhiteRose {
                 }
                 None => {
                     let tiling = Tiling::new(layout, settings, []).expect("layout isn't floating");
-                    self.tiling.sets.push(TileSet { workspace: ws, output: o.clone(), tiling });
+                    self.tiling.sets.push(TileSet { workspace: slot, output: o.clone(), tiling });
                     self.tiling.sets.len() - 1
                 }
             };
@@ -244,7 +265,7 @@ impl WhiteRose {
                 tiled.push(w);
             }
         }
-        self.animate_strips(ws, &mut strips);
+        self.animate_strips(slot, &mut strips);
         self.tiling.strips = strips;
         self.tiling.placed = placed;
 
@@ -354,8 +375,10 @@ impl WhiteRose {
         let band = |w: &Window| {
             // X11 menus and tooltips: over everything.
             if crate::xwayland::unmanaged(w) {
-                4
+                5
             } else if self.scratchpads.is_pad(w) {
+                4
+            } else if Self::is_dialog(w) {
                 3
             } else if self.is_tiled(w) && !Self::maximized_or_fullscreen(w) {
                 0
@@ -460,7 +483,37 @@ impl WhiteRose {
             }
             _ => return false,
         }
-        *s != before
+        let changed = *s != before;
+        if changed {
+            self.restore_maximized_for_layout(&before);
+        }
+        changed
+    }
+
+    /// An explicit layout change should take maximized windows into the new
+    /// tiles, without requiring a manual restore. Fullscreen is deliberate
+    /// (video/F11): it stays full until the user exits it. Ordinary retile,
+    /// gap changes and unrelated monitor overrides must not unmaximize apps.
+    fn restore_maximized_for_layout(&mut self, before: &layout::Settings) {
+        let ws = self.workspaces.active_slot();
+        let windows: Vec<_> = self.workspaces.active_windows().to_vec();
+        for w in windows {
+            if !Self::has_state(&w, ToplevelState::Maximized)
+                || self.space.element_location(&w).is_none()
+                || !self.tileable(&w)
+            {
+                continue;
+            }
+            let Some(output) = self.output_of(&w) else { continue };
+            let id = outputs::info(&output).id;
+            let id = Some(id.as_str()).filter(|s| !s.is_empty());
+            let next = self.tiling.settings.layout_for(ws, id);
+            if next != Layout::Floating && next != before.layout_for(ws, id) {
+                // Under fullscreen, only clear the underlying maximized
+                // state: F11/video stays full, then returns to these tiles.
+                self.unmaximize(&w);
+            }
+        }
     }
 
     /// Applies changed `windows.*` settings to every tree, re-tiles, and
@@ -511,7 +564,7 @@ impl WhiteRose {
 
     /// The visible workspace's tiled area under `pos`, as a set index.
     fn tiled_area_at(&self, pos: Point<f64, Logical>) -> Option<usize> {
-        let ws = self.workspaces.active();
+        let ws = self.workspaces.active_slot();
         self.tiling.sets.iter().position(|s| s.workspace == ws && self.usable_area_on(&s.output).to_f64().contains(pos))
     }
 
@@ -761,12 +814,14 @@ impl WhiteRose {
     /// the layout it's on now.
     pub fn next_window_layout(&mut self, output: Option<&str>) {
         let ws = self.workspaces.active();
+        let slot = self.workspaces.active_slot();
         let named = output.and_then(|n| self.space.outputs().find(|o| o.name() == n).cloned());
         let output =
             named.or_else(|| self.focused_window().and_then(|w| self.output_of(&w))).or_else(|| self.pointer_output());
         let Some(o) = output else { return };
         let next = self.layout_of(ws, &o).next();
         let id = outputs::info(&o).id;
+        let before = self.tiling.settings.clone();
         let s = &mut self.tiling.settings;
         let (key, value) = if !id.is_empty() && s.monitors.contains_key(&id) {
             s.monitors.insert(id, next);
@@ -777,15 +832,21 @@ impl WhiteRose {
             // Back to the default: the override goes, so the workspace
             // follows Settings again (rather than keeping a copy of it).
             if next == s.global {
-                s.workspaces.remove(&ws);
+                s.workspaces.remove(&slot);
             } else {
-                s.workspaces.insert(ws, next);
+                s.workspaces.insert(slot, next);
             }
             let map: serde_json::Map<String, Value> =
                 s.workspaces.iter().map(|(w, l)| ((w + 1).to_string(), Value::from(l.as_str()))).collect();
             ("windows.layout.workspaces", map)
         };
-        self.daemon_request(serde_json::json!({"op": "set", "key": key, "value": value}));
+        if key == "windows.layout.workspaces" {
+            // The current activity's.
+            self.save_activity_setting(key, Value::Object(value));
+        } else {
+            self.daemon_request(serde_json::json!({"op": "set", "key": key, "value": value}));
+        }
+        self.restore_maximized_for_layout(&before);
         self.apply_layout_settings();
     }
 
@@ -888,7 +949,7 @@ impl WhiteRose {
         let now = std::time::Instant::now();
         let same_ws = self.tiling.strips_workspace.replace(ws) == Some(ws);
         let old = std::mem::take(&mut self.tiling.strips);
-        self.tiling.leaving.retain(|l| now < l.start + ANIM);
+        self.tiling.leaving.retain(|l| l.left.moving(now));
         if !same_ws {
             return;
         }
@@ -896,8 +957,8 @@ impl WhiteRose {
         for s in strips.iter_mut() {
             s.anim = match old.iter().find(|o| same(o, s)) {
                 Some(o) if o.tabs == s.tabs && o.shown == s.shown => o.anim.clone(),
-                Some(o) => Some(Anim { start: now, from: Some((o.tabs.clone(), o.shown)) }),
-                None => Some(Anim { start: now, from: None }),
+                Some(o) => Some(Anim { along: along(now), from: Some((o.tabs.clone(), o.shown)) }),
+                None => Some(Anim { along: along(now), from: None }),
             };
         }
         for o in old.iter().filter(|o| !strips.iter().any(|s| same(o, s))) {
@@ -907,7 +968,11 @@ impl WhiteRose {
                 rect: o.rect,
                 labels,
                 shown: o.shown,
-                start: now,
+                left: {
+                    let mut v = crate::anim::Value::new(1.0);
+                    v.animate_to(0.0, ANIM, crate::anim::Curve::EaseOut, now);
+                    v
+                },
             });
         }
     }

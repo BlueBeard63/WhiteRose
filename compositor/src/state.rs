@@ -73,8 +73,12 @@ pub struct WhiteRose {
 
     pub space: Space<Window>,
     pub workspaces: Workspaces<Window>,
+    pub(crate) dynamic_workspaces: bool,
     /// Where hidden windows were, so switching back restores them.
     pub hidden_at: Vec<(Window, Point<i32, Logical>)>,
+    /// Hidden windows woken from suspended while something previews them
+    /// (render.rs), to suspend again when it stops.
+    pub preview_awake: Vec<Window>,
     /// Floating geometry of maximized/fullscreen windows, for restoring.
     pub restore_geometry: Vec<(Window, smithay::utils::Rectangle<i32, Logical>)>,
     /// Fullscreen windows: at most one per output.
@@ -120,6 +124,9 @@ pub struct WhiteRose {
 
     /// Wakes the backend to draw a frame. None in the compositor tests.
     pub redraw: Option<Ping>,
+    /// Allocated only for opt-in DRM timing; normal frames read no extra clock.
+    pub frame_stats_requests: Option<crate::frame_stats::Requests>,
+    pub frame_stats_read: Option<Box<dyn Fn() -> Vec<crate::frame_stats::Report>>>,
     /// The backend draws the screen, so it can be captured (screenshots).
     /// Not headless: it draws nothing.
     pub can_capture: bool,
@@ -130,6 +137,7 @@ pub struct WhiteRose {
     // Smithay protocol state
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub(crate) xdg_foreign_state: smithay::wayland::xdg_foreign::XdgForeignState,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<WhiteRose>,
@@ -161,6 +169,21 @@ pub struct WhiteRose {
     pub input_devices: Vec<smithay::reexports::input::Device>,
     /// Shake to find (shake.rs): how big the pointer is drawn.
     pub shake: crate::shake::Shake,
+    /// Switching workspace sliding (workspace_slide.rs), and how long a
+    /// switch slides for (zero: `animations.workspaceSwitch` is off).
+    pub workspace_slide: Option<crate::workspace_slide::Slide>,
+    /// Touchpad gestures (gestures.rs): what each does, and the one going.
+    pub gestures: crate::gestures::GestureSettings,
+    pub gesture: crate::gestures::Live,
+    /// The overview (overview.rs), `overview.style` and `overview.superTap`.
+    pub overview: crate::overview::Overview,
+    pub overview_style: String,
+    pub overview_super_tap: bool,
+    /// The window menu: whose, and where (global).
+    pub window_menu: Option<(Window, Point<i32, Logical>)>,
+    /// Activities (activities.rs): the others' workspaces put aside.
+    pub activities: crate::activities::Activities,
+    pub workspace_slide_length: std::time::Duration,
     /// The IPC client (Settings) recording a shortcut: shortcuts are off.
     pub shortcuts_paused: Option<u64>,
     /// The cursor theme and size we draw with (DRM), passed on to apps.
@@ -174,6 +197,8 @@ pub struct WhiteRose {
     /// 125%, 150%, ... instead of rounding up to 200% and being scaled down.
     pub fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
+    /// Clipboard helpers such as wl-copy have no focused application window.
+    pub data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     /// Touchpad pinch, swipe and hold gestures for apps (a browser's pinch
     /// to zoom).
     pub pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
@@ -184,6 +209,10 @@ pub struct WhiteRose {
     pub clipboard: crate::clipboard::History,
     pub clipboard_dir: std::path::PathBuf,
     pub clipboard_tx: smithay::reexports::calloop::channel::Sender<crate::clipboard_capture::Captured>,
+    pub clipboard_saver: crate::clipboard_save::Saver,
+    pub clipboard_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Invalidates captures when a newer copy, clear or privacy change arrives.
+    pub clipboard_generation: u64,
     pub popups: PopupManager,
     /// XWayland: X11 apps (xwayland.rs).
     pub xwayland: crate::xwayland::XState,
@@ -197,10 +226,13 @@ impl WhiteRose {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_foreign_state = smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(&dh, None, |_| true);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let fractional_scale_state = smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Self>(&dh);
@@ -274,7 +306,9 @@ impl WhiteRose {
             ipc,
             space: Space::default(),
             workspaces: Workspaces::new(WORKSPACES),
+            dynamic_workspaces: false,
             hidden_at: Vec::new(),
+            preview_awake: Vec::new(),
             restore_geometry: Vec::new(),
             fullscreen: Vec::new(),
             filling: Vec::new(),
@@ -294,11 +328,14 @@ impl WhiteRose {
             swallowed: Vec::new(),
             logo_tap_pending: false,
             redraw: None,
+            frame_stats_requests: None,
+            frame_stats_read: None,
             can_capture: false,
             dmabuf_importer: None,
             dmabuf_global: None,
             compositor_state,
             xdg_shell_state,
+            xdg_foreign_state,
             shm_state,
             output_manager_state,
             seat_state,
@@ -323,6 +360,15 @@ impl WhiteRose {
             pointer: Default::default(),
             input_devices: Vec::new(),
             shake: Default::default(),
+            workspace_slide: None,
+            gestures: Default::default(),
+            gesture: Default::default(),
+            overview: Default::default(),
+            overview_style: "gnome".into(),
+            overview_super_tap: false,
+            window_menu: None,
+            activities: Default::default(),
+            workspace_slide_length: crate::workspace_slide::SLIDE,
             shortcuts_paused: None,
             idle: Default::default(),
             idle_inhibit_state,
@@ -335,12 +381,16 @@ impl WhiteRose {
             session_lock_state,
             fractional_scale_state,
             viewporter_state,
+            data_control_state,
             pointer_gestures_state,
             lock: Default::default(),
             restarts: Default::default(),
             clipboard,
             clipboard_dir,
             clipboard_tx,
+            clipboard_saver: Default::default(),
+            clipboard_reads: Default::default(),
+            clipboard_generation: 0,
             popups: PopupManager::default(),
             xwayland,
             seat,
@@ -383,13 +433,50 @@ impl WhiteRose {
     /// client request wait until some client happens to send one, so clicks
     /// and animation frames arrive late or seemingly at random.
     pub fn after_dispatch(&mut self) {
+        self.reconcile_workspaces();
         self.sync_x11();
         let _ = self.display_handle.flush_clients();
+    }
+
+    /// Number changes are published after a batch (open rules, drag/drop,
+    /// or close). In particular, move-and-follow gets to finish making
+    /// the destination active before removing its now empty source.
+    pub(crate) fn reconcile_workspaces(&mut self) {
+        let dynamic = self.dynamic_workspaces;
+        let pending = self.workspaces.needs_reconcile(dynamic);
+        let old_active = self.workspaces.active_slot();
+        let changed = self.workspaces.reconcile(dynamic);
+        let mut inactive_changed = false;
+        for stash in &mut self.activities.stashed {
+            inactive_changed |= stash.workspaces.reconcile(dynamic);
+        }
+        if changed {
+            // The animations and pointer targets refer to displayed numbers.
+            // Drop them before their previous number can point elsewhere.
+            self.workspace_slide = None;
+            if matches!(self.gesture, crate::gestures::Live::Workspace { .. }) {
+                self.gesture = crate::gestures::Live::None;
+            }
+            if self.workspaces.active_slot() != old_active {
+                self.close_picker();
+                self.show_active_workspace();
+                self.retile();
+                let focus = self.scratchpads.focus.clone().or_else(|| self.next_focus());
+                self.focus_window(focus);
+            }
+            self.reset_overview_targets();
+        }
+        if pending || inactive_changed {
+            self.ipc_sync();
+        }
     }
 
     /// Asks the backend for a frame. Called whenever something visible changes;
     /// an idle desktop draws nothing.
     pub fn schedule_redraw(&self) {
+        if let Some(timing) = &self.frame_stats_requests {
+            timing.request();
+        }
         if let Some(ping) = &self.redraw {
             ping.ping();
         }
@@ -445,7 +532,11 @@ impl WhiteRose {
     /// the pointer inside its tile (`clip_of`); its popups take it anywhere.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
         use smithay::desktop::space::SpaceElement;
+        let fullscreen = self.output_at(pos).and_then(|o| self.fullscreen_on(&o));
         self.space.elements().rev().find_map(|w| {
+            if fullscreen.is_some_and(|f| f != w && !self.scratchpads.is_pad(w) && !self.dialog_of(w, f)) {
+                return None;
+            }
             // A scratchpad on its way out lets the pointer through.
             if self.scratchpads.sliding_out(w) || !self.space.element_bbox(w)?.to_f64().contains(pos) {
                 return None;
@@ -470,12 +561,15 @@ impl WhiteRose {
         // Only where the panel takes input: the bar's window is mostly
         // transparent and click-through (its input region covers just the
         // visible shapes), and a click there belongs to what's underneath.
-        [Layer::Overlay, Layer::Top].into_iter().find_map(|l| {
-            map.layers_on(l).rev().find_map(|layer| {
-                let layer_geo = map.layer_geometry(layer)?;
-                layer.surface_under(local - layer_geo.loc.to_f64(), WindowSurfaceType::ALL).map(|_| layer.clone())
+        [Layer::Overlay, Layer::Top]
+            .into_iter()
+            .filter(|l| *l == Layer::Overlay || self.fullscreen_on(output).is_none())
+            .find_map(|l| {
+                map.layers_on(l).rev().find_map(|layer| {
+                    let layer_geo = map.layer_geometry(layer)?;
+                    layer.surface_under(local - layer_geo.loc.to_f64(), WindowSurfaceType::ALL).map(|_| layer.clone())
+                })
             })
-        })
     }
 
     /// The part of the first output not reserved by panels (e.g. the bar).
@@ -501,17 +595,18 @@ impl WhiteRose {
         self.output_at(at).or_else(|| self.space.outputs().next().cloned())
     }
 
-    /// The output a window is on: its tiles' output if it's tiled (even if
-    /// the app draws past its tile), the one it fills if maximized or
-    /// fullscreen, else the one it overlaps most, else (it hasn't drawn yet)
+    /// The output a window is on: the one it fills if maximized/fullscreen,
+    /// else its tiles' output if tiled (even if it draws past its tile),
+    /// else the one it overlaps most, else (it hasn't drawn yet)
     /// the one its corner is on, else the first.
     pub fn output_of(&self, w: &Window) -> Option<smithay::output::Output> {
-        // A tiled window is on its tiles' output.
-        if let Some(s) = self.tile_set_of(w) {
-            return Some(s.output.clone());
-        }
         if let Some((_, o)) = self.filling.iter().find(|(f, o)| f == w && self.space.output_geometry(o).is_some()) {
             return Some(o.clone());
+        }
+        // A maximized/fullscreen tile may have been moved to another
+        // output without leaving its original tree yet.
+        if let Some(s) = self.tile_set_of(w).filter(|s| self.space.output_geometry(&s.output).is_some()) {
+            return Some(s.output.clone());
         }
         let geo = self.space.element_geometry(w);
         let area = |o: &smithay::output::Output| {
@@ -571,7 +666,11 @@ impl WhiteRose {
         }
         for w in self.space.elements() {
             w.set_activated(Some(w) == window.as_ref());
-            w.configure();
+            // A new Wayland toplevel's first configure belongs to its
+            // initial commit, after placement and tiling are resolved.
+            if w.toplevel().is_none_or(|t| t.is_initial_configure_sent()) {
+                w.configure();
+            }
         }
         let surface = window.as_ref().and_then(|w| w.surface());
         keyboard.set_focus(self, surface, serial);
@@ -598,6 +697,7 @@ impl WhiteRose {
 
     /// Focuses a window, switching to its workspace first if it's hidden.
     pub fn activate_window(&mut self, w: &Window) {
+        self.activity_for_focus(w);
         if let Some(ws) = self.workspaces.workspace_of(w) {
             if ws != self.workspaces.active() {
                 self.switch_workspace(ws);
@@ -614,7 +714,9 @@ impl WhiteRose {
 
     /// Switches workspace (0-based index).
     pub fn switch_workspace(&mut self, ws: usize) {
+        let from = self.workspaces.active();
         let Some(switch) = self.workspaces.switch_to(ws) else { return };
+        self.slide_workspace(from, ws);
         for w in &switch.hide {
             self.hide(w);
         }
@@ -697,11 +799,25 @@ impl WhiteRose {
         }
     }
 
+    /// Where `w` is on its workspace (global): where it's mapped, or where
+    /// it was when its workspace was hidden. None while minimised (or a
+    /// group's hidden tab).
+    pub fn place_of(&self, w: &Window) -> Option<smithay::utils::Rectangle<i32, Logical>> {
+        if let Some(g) = self.space.element_geometry(w) {
+            return Some(g);
+        }
+        let at = self.hidden_at.iter().find(|(h, _)| h == w).map(|(_, l)| *l)?;
+        let g = w.geometry();
+        Some(smithay::utils::Rectangle::new(at + g.loc, g.size))
+    }
+
     pub(crate) fn hide(&mut self, w: &Window) {
         if let Some(loc) = self.space.element_location(w) {
             self.hidden_at.push((w.clone(), loc));
         }
         self.space.unmap_elem(w);
+        // Out of sight: it gets no frames, and is told so it can rest.
+        crate::win::WinExt::suspend(w, true);
     }
 
     pub(crate) fn show(&mut self, w: &Window) {
@@ -712,11 +828,14 @@ impl WhiteRose {
             .map(|i| self.hidden_at.swap_remove(i).1)
             .unwrap_or_default();
         self.space.map_element(w.clone(), loc, false);
+        crate::win::WinExt::suspend(w, false);
+        self.preview_awake.retain(|p| p != w);
     }
 
     /// Forgets a closed window everywhere.
     pub fn forget_window(&mut self, w: &Window) {
         let id = self.window_id(w);
+        self.preview_awake.retain(|p| p != w);
         if let Some((s, _)) = self.switcher.as_mut() {
             if !s.remove_window(id) {
                 self.switcher = None;
@@ -724,12 +843,16 @@ impl WhiteRose {
             self.switcher_sync();
         }
         // A shown scratchpad keeps the keyboard when another window closes.
-        let keep = self.scratchpads.focus.clone().filter(|f| f != w);
+        let keep = self.scratchpads.focus.clone().filter(|f| f != w).or_else(|| self.dialog_focus_return(w));
         self.forget_scratchpad(w);
         self.forget_window_state(w);
         self.forget_tiled(w);
         self.forget_snap(w);
         self.workspaces.remove(w);
+        self.forget_in_activities(w);
+        if self.window_menu.as_ref().is_some_and(|(m, _)| m == w) {
+            self.close_window_menu();
+        }
         self.hidden_at.retain(|(h, _)| h != w);
         self.minimized.retain(|m| m != w);
         self.space.unmap_elem(w);
@@ -872,6 +995,40 @@ impl WhiteRose {
             Action::Capture(shot) => self.request_shot(shot),
             Action::AppSwitcher => self.open_switcher(crate::switcher::Mode::Apps),
             Action::WindowSwitcher => self.open_switcher(crate::switcher::Mode::Windows),
+            Action::Activity(id) => {
+                self.activities.picker = None;
+                self.activities.rename = None;
+                if self.activities.enabled && self.activities.order.contains(&id) {
+                    self.switch_activity(&id);
+                }
+                self.activities_sync();
+            }
+            Action::NewActivity => {
+                self.activities.picker = None;
+                self.activities.rename = None;
+                self.new_activity();
+                self.activities_sync();
+            }
+            Action::CloseActivityPicker => {
+                self.activities.picker = None;
+                self.activities.rename = None;
+                self.activities_sync();
+            }
+            Action::StartActivityRename(id) => self.start_activity_rename(&id),
+            Action::DeleteActivity(id) => self.delete_activity(&id),
+            Action::WindowActivity(id, activity) => {
+                let target = self.workspaces.mru().iter().find(|w| self.window_id(w) == id).cloned();
+                if let Some(w) = target {
+                    self.set_window_activity(&w, activity.as_deref());
+                }
+            }
+            Action::MoveWindow(id, n) => {
+                let target = self.workspaces.mru().iter().find(|w| self.window_id(w) == id).cloned();
+                match target {
+                    Some(w) => self.move_window_to(&w, usize::from(n).saturating_sub(1)),
+                    None => tracing::debug!(id, "move request for unknown window"),
+                }
+            }
             Action::FocusWindow(id) => {
                 // Clicking a card in the switcher ends it.
                 if self.switcher.take().is_some() {
@@ -931,6 +1088,26 @@ impl WhiteRose {
             Action::MakeMaster => self.make_master(),
             Action::ToggleGroup => self.toggle_group(),
             Action::SnapPicker(under_pointer) => self.snap_picker(under_pointer),
+            Action::Overview(None) => self.toggle_overview(),
+            Action::ActivityPicker => self.activity_picker(),
+            Action::WindowMenu => {
+                if let Some(w) = self.focused_window() {
+                    let at = self.space.element_geometry(&w).map(|g| g.loc + Point::from((24, 8)));
+                    if let Some(at) = at {
+                        self.open_window_menu(&w, at);
+                    }
+                }
+            }
+            Action::CloseWindowById(id) => {
+                self.close_window_menu();
+                if let Some(w) = self.workspaces.mru().iter().find(|w| self.window_id(w) == id) {
+                    w.close();
+                }
+            }
+            Action::CloseWindowMenu => self.close_window_menu(),
+            Action::Overview(Some(true)) => self.open_overview(),
+            Action::Overview(Some(false)) => self.close_overview(),
+            Action::AppLauncher if self.overview_active() => self.focus_overview_search(),
             Action::NextTab => self.next_tab(true),
             Action::PreviousTab => self.next_tab(false),
 

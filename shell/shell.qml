@@ -1,8 +1,15 @@
+//@ pragma UseQApplication
 // WhiteRose shell entry point: `qs -p shell` (the compositor starts it with --shell).
 import QtQuick
 import Quickshell
 
 ShellRoot {
+    // No trace controller, subscriptions or diagnostic clock reads by default.
+    LazyLoader {
+        active: Quickshell.env("WHITEROSE_SHELL_TRACE") === "1"
+        TraceController {}
+    }
+
     // The wallpaper, behind everything.
     Background {}
 
@@ -22,6 +29,8 @@ ShellRoot {
         target: Compositor
         function onAction(name) {
             if (name === "app_launcher") ShellState.toggle("launcher");
+            else if (name === "dock") ShellState.toggle("dock");
+            else if (name === "overview_search" && ShellState.islandView === "launcher") ShellState.close();
             else if (name === "quick_settings") ShellState.togglePanel("quick");
             else if (name === "notifications") ShellState.togglePanel("notifications");
             // SUPER+V: the clipboard history, in the island.
@@ -50,6 +59,11 @@ ShellRoot {
 
     // The snap layout picker (SUPER+Z, a drag to the top, a maximize button).
     SnapPicker {}
+
+    // The overview's search and window titles (SUPER+W; the compositor
+    // draws the windows).
+    OverviewView {}
+    WindowMenu {}
 
     // Snap zones edited on screen (Settings › Snapping, "Edit on screen").
     ZonesOverlay {}
